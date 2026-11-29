@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
+import Script from "next/script";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import { Analytics } from '@vercel/analytics/next';
@@ -93,6 +94,23 @@ export default function RootLayout({
       <head>
         <StructuredData data={organizationSchema} />
         <meta name='impact-site-verification' content='e731ab44-d92b-4034-9fa2-f684ac52903b' />
+        <head>
+        <StructuredData data={organizationSchema} />
+        <meta name='impact-site-verification' content='e731ab44-d92b-4034-9fa2-f684ac52903b' />
+        <Script
+          id="gtm-script"
+          strategy="afterInteractive"
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+              new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+              j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+              'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+              })(window,document,'script','dataLayer','G-T6DGNJB7PD');
+            `,
+          }}
+        />
+      </head>
       </head>
       <body
         className={`${inter.className} flex min-h-screen flex-col bg-ink text-white`}
