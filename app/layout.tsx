@@ -107,10 +107,8 @@ export default function RootLayout({
             `,
           }}
         />
-        <Script
-          id="adsense-script"
+     <script
           async
-          strategy="afterInteractive"
           src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5019317238845372"
           crossOrigin="anonymous"
         />
