@@ -93,10 +93,7 @@ export default function RootLayout({
     <html lang="en">
       <head>
         <StructuredData data={organizationSchema} />
-        <meta name='impact-site-verification' content='e731ab44-d92b-4034-9fa2-f684ac52903b' />
-        <head>
-        <StructuredData data={organizationSchema} />
-        <meta name='impact-site-verification' content='e731ab44-d92b-4034-9fa2-f684ac52903b' />
+        <meta name="impact-site-verification" content="e731ab44-d92b-4034-9fa2-f684ac52903b" />
         <Script
           id="gtm-script"
           strategy="afterInteractive"
@@ -117,7 +114,6 @@ export default function RootLayout({
           src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5019317238845372"
           crossOrigin="anonymous"
         />
-      </head>
       </head>
       <body
         className={`${inter.className} flex min-h-screen flex-col bg-ink text-white`}
