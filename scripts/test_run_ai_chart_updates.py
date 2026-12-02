@@ -167,6 +167,28 @@ class ArtifactValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "missing ranks"):
             runner.validate_artifact(self.path, preset="germany-rock", target_rows=2)
 
+    def test_a_rank_collapsed_onto_a_repeated_release_is_not_a_gap(self) -> None:
+        # The Italian R&B chart listed one track at ranks 8, 14 and 15; the table
+        # can only store it once, so those ranks are legitimately absent.
+        self.path.write_text(
+            json.dumps(
+                {
+                    "rows": [
+                        {"rank": 1, "youtube_id": "a"},
+                        {"rank": 3, "youtube_id": "b"},
+                    ],
+                    "uploaded_to_supabase": 2,
+                    "collapsed_duplicate_ranks": [2],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        result = runner.validate_artifact(self.path, preset="italy-rb-soul", target_rows=3)
+
+        self.assertEqual(result["rows"], 2)
+        self.assertEqual(result["collapsedReleases"], 1)
+
     def test_a_partial_upload_still_fails(self) -> None:
         write_artifact(self.path, rows=5, uploaded=3)
 
@@ -203,6 +225,33 @@ class ScraperUploadGuardTests(unittest.TestCase):
         records[2]["rank"] = 2
 
         with self.assertRaisesRegex(RuntimeError, "duplicate ranks"):
+            scraper.validate_uploaded_chart_records(records, target_rows=3)
+
+    def test_repeated_release_is_collapsed_and_its_rank_reported(self) -> None:
+        scraper = _load_scraper()
+        records = [
+            {"rank": 8, "title": "Same Song", "artist_name": "Same Artist", "region": "ITALY", "genre_id": 4},
+            {"rank": 9, "title": "Other", "artist_name": "Other", "region": "ITALY", "genre_id": 4},
+            {"rank": 14, "title": "same song", "artist_name": "Same Artist", "region": "ITALY", "genre_id": 4},
+        ]
+
+        unique, collapsed = scraper.deduplicate_chart_records(records)
+
+        self.assertEqual([row["rank"] for row in unique], [8, 9])
+        self.assertEqual(collapsed, [14])
+
+    def test_collapsed_ranks_satisfy_the_upload_guard(self) -> None:
+        scraper = _load_scraper()
+        records = self.records(unresolved=0)[:2]  # ranks 1 and 2
+        records[0]["rank"] = 1
+        records[1]["rank"] = 3
+
+        unresolved = scraper.validate_uploaded_chart_records(
+            records, target_rows=3, collapsed_ranks=[2]
+        )
+        self.assertEqual(unresolved, 0)
+
+        with self.assertRaisesRegex(RuntimeError, "missing ranks=\\[2\\]"):
             scraper.validate_uploaded_chart_records(records, target_rows=3)
 
     def test_payloads_never_send_null_video_or_image(self) -> None:

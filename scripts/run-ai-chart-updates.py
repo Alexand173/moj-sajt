@@ -204,7 +204,14 @@ def validate_artifact(path: Path, *, preset: str, target_rows: int) -> dict[str,
         except (TypeError, ValueError):
             invalid_rank_rows += 1
 
-    expected_ranks = list(range(1, target_rows + 1))
+    # A trending chart lists one release more than once; the songs table holds it
+    # once, so those ranks are collapsed deliberately and are not a gap.
+    collapsed = {
+        int(rank)
+        for rank in (artifact.get("collapsed_duplicate_ranks") or [])
+        if isinstance(rank, (int, str)) and str(rank).lstrip("-").isdigit()
+    }
+    expected_ranks = [rank for rank in range(1, target_rows + 1) if rank not in collapsed]
     duplicate_ranks = sorted({rank for rank in ranks if ranks.count(rank) > 1})
     missing_ranks = sorted(set(expected_ranks) - set(ranks))
     rows_without_youtube = sum(
@@ -219,12 +226,12 @@ def validate_artifact(path: Path, *, preset: str, target_rows: int) -> dict[str,
     # discarded every other row of that chart. The rank structure has to be whole;
     # the video is an enrichment that a later run can fill in.
     if (
-        len(rows) != target_rows
+        len(rows) != len(expected_ranks)
         or sorted(ranks) != expected_ranks
         or invalid_rank_rows
         or duplicate_ranks
         or missing_ranks
-        or artifact.get("uploaded_to_supabase") != target_rows
+        or artifact.get("uploaded_to_supabase") != len(expected_ranks)
     ):
         raise RuntimeError(
             f"{preset}: artifact validation failed: rows={len(rows)}, "
@@ -234,8 +241,15 @@ def validate_artifact(path: Path, *, preset: str, target_rows: int) -> dict[str,
 
     if rows_without_youtube:
         print(
-            f"[{preset}] WARNING: {rows_without_youtube}/{target_rows} rows uploaded "
+            f"[{preset}] WARNING: {rows_without_youtube}/{len(expected_ranks)} rows uploaded "
             "without a YouTube ID.",
+            flush=True,
+        )
+
+    if collapsed:
+        print(
+            f"[{preset}] {len(collapsed)} rank(s) {sorted(collapsed)} repeated a song already "
+            "in the chart and were collapsed.",
             flush=True,
         )
 
@@ -244,6 +258,7 @@ def validate_artifact(path: Path, *, preset: str, target_rows: int) -> dict[str,
         "artifact": str(path),
         "rows": len(rows),
         "ranks": f"1-{target_rows}",
+        "collapsedReleases": len(collapsed),
         "rowsWithoutYoutubeId": rows_without_youtube,
         "uploadedToSupabase": artifact.get("uploaded_to_supabase"),
         "capturedAt": artifact.get("captured_at"),
@@ -610,7 +625,14 @@ def main(argv: list[str] | None = None) -> int:
             write_summary(summary_path, summary)
 
             if result["status"] == "passed":
-                print(f"[{index}/{len(presets)}] PASS {preset}: {args.max_rows} rows", flush=True)
+                # Report what landed, not the target: a repeated release or a
+                # short capture legitimately writes fewer rows than max_rows.
+                collapsed = result.get("collapsedReleases") or 0
+                suffix = f" ({collapsed} repeated release(s) collapsed)" if collapsed else ""
+                print(
+                    f"[{index}/{len(presets)}] PASS {preset}: {result['rows']} rows{suffix}",
+                    flush=True,
+                )
                 continue
 
             print(

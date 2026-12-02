@@ -1045,9 +1045,20 @@ def resolve_official_youtube(
 
 
 
-def deduplicate_chart_records(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Prevent duplicate constrained keys from breaking one Supabase upsert batch."""
+def deduplicate_chart_records(
+    records: Sequence[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Collapse duplicate constrained keys, and report which ranks were collapsed.
+
+    A trending chart really does list one track more than once: the Italian
+    R&B/Soul chart carried "I've Got a Feeling 'bout Our Love" at ranks 8, 14 and
+    15 as three separate releases. The songs table has one unique key for
+    title, artist, region and genre, so only one of those rows can exist. The
+    collapsed ranks are returned so the upload guard can tell a legitimate
+    collapse apart from a table that was read short.
+    """
     unique: list[dict[str, Any]] = []
+    collapsed_ranks: list[int] = []
     seen: set[tuple[str, str, str, int]] = set()
     for record in records:
         key = (
@@ -1058,13 +1069,18 @@ def deduplicate_chart_records(records: Sequence[dict[str, Any]]) -> list[dict[st
         )
         if key in seen:
             print(
-                f"[AI Agent] Skipping duplicate chart row: {record['artist_name']} - {record['title']}",
+                f"[AI Agent] Skipping duplicate chart row at rank {record.get('rank')}: "
+                f"{record['artist_name']} - {record['title']}",
                 file=sys.stderr,
             )
+            try:
+                collapsed_ranks.append(int(record["rank"]))
+            except (KeyError, TypeError, ValueError):
+                pass
             continue
         seen.add(key)
         unique.append(record)
-    return unique
+    return unique, collapsed_ranks
 
 
 
@@ -1072,6 +1088,7 @@ def validate_uploaded_chart_records(
     records: Sequence[dict[str, Any]],
     *,
     target_rows: int,
+    collapsed_ranks: Sequence[int] = (),
 ) -> int:
     """Refuse a partial chart, and return how many rows lack a YouTube ID.
 
@@ -1086,7 +1103,10 @@ def validate_uploaded_chart_records(
     if target_rows < 1:
         raise ScraperError("target_rows must be greater than zero.")
 
-    expected_ranks = set(range(1, target_rows + 1))
+    # A rank collapsed onto an identical title and artist is not a missing row:
+    # the table listed the same song twice, and the songs table can hold it once.
+    collapsed = {int(rank) for rank in collapsed_ranks}
+    expected_ranks = set(range(1, target_rows + 1)) - collapsed
     ranks: list[int] = []
     rank_counts: dict[int, int] = {}
     invalid_ranks: list[int] = []
@@ -1110,18 +1130,31 @@ def validate_uploaded_chart_records(
     duplicate_ranks = sorted(rank for rank, count in rank_counts.items() if count > 1)
     invalid_ranks = sorted(set(invalid_ranks))
 
-    if len(records) != target_rows or missing_ranks or duplicate_ranks or invalid_ranks:
+    if (
+        len(records) != len(expected_ranks)
+        or missing_ranks
+        or duplicate_ranks
+        or invalid_ranks
+    ):
         raise ScraperError(
             "Refusing Supabase upload for incomplete chart: "
-            f"expected {target_rows} rows, got {len(records)}; "
+            f"expected {len(expected_ranks)} rows, got {len(records)}; "
             f"missing ranks={missing_ranks}, duplicate ranks={duplicate_ranks}, "
-            f"invalid ranks={invalid_ranks}, rows without YouTube ID={rows_without_youtube}."
+            f"invalid ranks={invalid_ranks}, collapsed ranks={sorted(collapsed)}, "
+            f"rows without YouTube ID={rows_without_youtube}."
         )
 
     if rows_without_youtube:
         print(
             f"[AI Agent] {rows_without_youtube}/{target_rows} rows have no YouTube ID; "
             "uploading the ranked chart anyway.",
+            file=sys.stderr,
+        )
+
+    if collapsed:
+        print(
+            f"[AI Agent] Collapsed {len(collapsed)} repeated release(s) at ranks "
+            f"{sorted(collapsed)} into the song already stored.",
             file=sys.stderr,
         )
 
@@ -1754,7 +1787,7 @@ def fetch_chartmetric_data(
         default_genre=genre,
         force_default_genre=force_default_genre,
     )
-    chart_records = deduplicate_chart_records(normalized_records)
+    chart_records, collapsed_ranks = deduplicate_chart_records(normalized_records)
     if resolve_youtube:
         chart_records = enrich_song_records_with_youtube(chart_records)
 
@@ -1772,6 +1805,7 @@ def fetch_chartmetric_data(
         "uploaded_to_supabase": uploaded,
         "pruned_stale_rows": pruned_stale_rows,
         "rows_without_youtube_id": 0,
+        "collapsed_duplicate_ranks": sorted(collapsed_ranks),
     }
 
     def write_artifact() -> None:
@@ -1785,7 +1819,9 @@ def fetch_chartmetric_data(
     try:
         if upload:
             artifact["rows_without_youtube_id"] = validate_uploaded_chart_records(
-                chart_records, target_rows=target_rows
+                chart_records,
+                target_rows=target_rows,
+                collapsed_ranks=collapsed_ranks,
             )
             uploaded = upsert_songs_to_supabase(chart_records, year=(today or date.today()).year)
             if replace_chart:
