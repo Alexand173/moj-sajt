@@ -6,6 +6,10 @@ import {
 } from '@/components/RegionGenreChartPage';
 import { isEuropaSubregionSlug } from '@/lib/region-navigation';
 
+// Chart rows are replaced weekly by the capture; without this the rendered page
+// would keep serving whatever the database held when it was first generated.
+export const revalidate = 3600;
+
 type EuropaSubregionGenrePageProps = {
   params: Promise<{ subregionName: string; genreName: string }>;
 };

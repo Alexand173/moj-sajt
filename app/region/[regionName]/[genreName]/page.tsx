@@ -4,6 +4,10 @@ import {
   RegionGenreChartPage,
 } from '@/components/RegionGenreChartPage';
 
+// Chart rows are replaced weekly by the capture; without this the rendered page
+// would keep serving whatever the database held when it was first generated.
+export const revalidate = 3600;
+
 type RegionGenrePageProps = {
   params: Promise<{ regionName: string; genreName: string }>;
 };

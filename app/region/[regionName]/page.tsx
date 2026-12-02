@@ -3,6 +3,10 @@ import StructuredData from '@/components/StructuredData';
 import { createVideoObjectSchema } from '@/lib/seo-schema';
 import { getPublicSupabaseClient } from '@/lib/supabase-public';
 
+// Chart rows are replaced weekly by the capture; without this the rendered page
+// would keep serving whatever the database held when it was first generated.
+export const revalidate = 3600;
+
 export default async function RegionalPage({ params }: { params: Promise<{ regionName: string }> }) {
   const { regionName } = await params;
   const region = regionName.toUpperCase();

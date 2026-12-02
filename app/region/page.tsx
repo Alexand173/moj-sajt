@@ -5,6 +5,14 @@ import type { ChartSong } from '@/lib/chart-types';
 import ChartPageView from '@/components/ChartPageView';
 import StructuredData from '@/components/StructuredData';
 
+/**
+ * Without this the homepage chart is prerendered once at build time and then
+ * serves that snapshot until the next deployment: the chart capture could write
+ * on Friday and the page would still show the previous chart. One hour matches
+ * the reviews page; the chart itself is rebuilt weekly.
+ */
+export const revalidate = 3600;
+
 const GENRE_MAP: Record<string, number> = {
   rock: 1,
   pop: 2,
