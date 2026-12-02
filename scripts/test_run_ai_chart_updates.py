@@ -90,6 +90,33 @@ class ClassifyFailureTests(unittest.TestCase):
     def test_unknown_text_stays_unknown(self) -> None:
         self.assertEqual(runner.classify_failure("something nobody wrote"), "unknown")
 
+    def test_incomplete_chart_is_data_not_unknown(self) -> None:
+        log = (
+            "[AI Agent] Error: Refusing Supabase upload for incomplete chart: "
+            "expected 50 rows, got 48; missing ranks=[14, 15], duplicate ranks=[], "
+            "invalid ranks=[], rows without YouTube ID=0."
+        )
+        self.assertEqual(runner.classify_failure(log), "data")
+
+    def test_rejected_supabase_write_is_auth(self) -> None:
+        self.assertEqual(
+            runner.classify_failure("[AI Agent] Error: HTTP 401 from https://x.supabase.co/rest/v1/songs"),
+            "auth",
+        )
+
+
+class LogScanTests(unittest.TestCase):
+    def test_error_is_found_even_when_stdout_lines_follow_it(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "run.log"
+            lines = ["[AI Agent] Error: missing ranks=[14, 15]"]
+            lines += [f"[AI Agent] YouTube embed found: Artist {n} - Song {n}" for n in range(250)]
+            path.write_text("\n".join(lines), encoding="utf-8")
+
+            detail = runner._first_meaningful_line(runner.tail_lines(path, runner.LOG_SCAN_LINES))
+
+        self.assertEqual(detail, "[AI Agent] Error: missing ranks=[14, 15]")
+
 
 def write_artifact(path: Path, *, rows: int, uploaded: int, unresolved: int = 0) -> None:
     payload_rows = [
@@ -187,6 +214,44 @@ class ScraperUploadGuardTests(unittest.TestCase):
 
         self.assertEqual(payloads[0]["youtube_id"], "")
         self.assertEqual(payloads[2]["slika_url"], "")
+
+
+class PruneTests(unittest.TestCase):
+    """Pruning must use the same key as the upsert, which is case-sensitive."""
+
+    def test_a_case_drifted_duplicate_is_deleted(self) -> None:
+        scraper = _load_scraper()
+        records = [
+            {
+                "rank": 16,
+                "title": "TSUNAMI",
+                "artist_name": "wiśniosz",
+                "region": "POLAND",
+                "genre_id": 1,
+            }
+        ]
+        existing = [
+            {"id": "stale", "title": "TSUNAMI", "artist_name": "Wiśniosz"},
+            {"id": "current", "title": "TSUNAMI", "artist_name": "wiśniosz"},
+        ]
+        deleted: list[str] = []
+
+        def fake_request(url: str, *, method: str = "GET", **_kwargs):
+            if method == "GET":
+                return existing
+            deleted.append(url)
+            return None
+
+        with patch.dict(
+            os.environ,
+            {"SUPABASE_URL": "https://example.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "key"},
+        ), patch.object(scraper, "_http_json_request", side_effect=fake_request):
+            pruned = scraper.prune_stale_chart_rows(records)
+
+        self.assertEqual(pruned, 1)
+        self.assertEqual(len(deleted), 1)
+        self.assertIn("stale", deleted[0])
+        self.assertNotIn("current", deleted[0])
 
 
 class ResilientRunTests(unittest.TestCase):

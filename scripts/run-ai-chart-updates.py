@@ -79,6 +79,8 @@ FAILURE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "error code: 401",
             "insufficient_quota",
             "exceeded your current quota",
+            "http 401 from",
+            "http 403 from",
         ),
     ),
     (
@@ -98,6 +100,11 @@ FAILURE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "could not reach",
             "service unavailable",
             "gateway timeout",
+            "http 500",
+            "http 502",
+            "http 503",
+            "http 504",
+            "invalid chart partition",
         ),
     ),
     (
@@ -110,9 +117,18 @@ FAILURE_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "table is still loading",
             "did not create",
             "uploaded_to_supabase",
+            # Vision missed a row or two while paging the table, so the chart is
+            # genuinely short and the scraper refuses to write it. That is a
+            # capture problem to retry, not a session problem.
+            "refusing supabase upload for incomplete chart",
+            "missing ranks=",
         ),
     ),
 )
+
+# How much of a preset log to scan for the reason. A fifty-row chart writes a few
+# hundred lines of YouTube output, and stderr can land before any of it.
+LOG_SCAN_LINES = 600
 
 AUTH_ACTION = (
     "Refresh SOUNDCHARTS_STORAGE_STATE_B64: run "
@@ -356,13 +372,17 @@ def run_preset(
                 return result
         else:
             reason = f"scraper exited with code {returncode}"
-            failure = classify_failure("\n".join(tail_lines(log_path, 60)))
+            failure = classify_failure("\n".join(tail_lines(log_path, LOG_SCAN_LINES)))
 
         print(f"[{index}/{total}] RETRY {preset}: {reason}", flush=True)
 
     tail = tail_lines(log_path, 12)
+    # The scraper's reason goes to stderr, which flushes ahead of buffered
+    # stdout: in one real failure the error line sat above the YouTube lines that
+    # followed it, so a twelve-line tail showed only video lookups. Scan the file.
+    scanned = tail_lines(log_path, LOG_SCAN_LINES)
     if failure == "unknown":
-        failure = classify_failure("\n".join(tail))
+        failure = classify_failure("\n".join(scanned))
 
     return {
         "preset": preset,
@@ -370,7 +390,7 @@ def run_preset(
         "attempts": args.attempts,
         "failure": failure,
         "reason": reason,
-        "detail": _first_meaningful_line(tail),
+        "detail": _first_meaningful_line(scanned),
         "log": str(log_path),
         "tail": tail,
     }

@@ -1242,10 +1242,16 @@ def prune_stale_chart_rows(records: Sequence[dict[str, Any]]) -> int:
     except (TypeError, ValueError) as error:
         raise ScraperError("Cannot prune a chart partition without a genre ID.") from error
 
+    # Match exactly, like the upsert's on_conflict key does. Case-folding here
+    # disagreed with the write: the chart listed `TSUNAMI / wiśniosz` while the
+    # stored row read `Wiśniosz`, so the upsert inserted a second row and this
+    # check considered the old one still current. The chart then carried 51 rows,
+    # the same song twice, and the stale copy sorted above its real position
+    # because it still held an older rank's viewers.
     expected_keys = {
         (
-            _normalize_label(record.get("title")).casefold(),
-            _normalize_label(record.get("artist_name")).casefold(),
+            _normalize_label(record.get("title")),
+            _normalize_label(record.get("artist_name")),
         )
         for record in records
     }
@@ -1285,8 +1291,8 @@ def prune_stale_chart_rows(records: Sequence[dict[str, Any]]) -> int:
         for row in existing
         if isinstance(row, dict)
         and (
-            _normalize_label(row.get("title")).casefold(),
-            _normalize_label(row.get("artist_name")).casefold(),
+            _normalize_label(row.get("title")),
+            _normalize_label(row.get("artist_name")),
         ) not in expected_keys
         and row.get("id")
     ]
