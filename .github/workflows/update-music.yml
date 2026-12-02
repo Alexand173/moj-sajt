@@ -2,8 +2,13 @@ name: Weekly AI Music Chart Update
 
 on:
   schedule:
-    # GitHub Actions schedules are UTC: Sunday at 00:00 UTC.
+    # GitHub Actions schedules are UTC.
+    # The capture itself runs once a week, Friday 17:00 UTC.
     - cron: "0 17 * * 5"
+    # A daily watchdog. Chart capture can stop succeeding without breaking any
+    # page, so nothing in the product complains. This job fails within a day of
+    # the `songs` table going stale instead of within sixteen weeks.
+    - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
       presets:
@@ -21,6 +26,8 @@ permissions:
 
 jobs:
   update-music-charts:
+    # One schedule entry per cadence: the weekly capture must not run daily.
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 17 * * 5'
     # Hosted Chromium uses an encrypted Soundcharts storage state; no local PC is required.
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -35,6 +42,11 @@ jobs:
       AI_SCRAPER_MAX_ROWS: 50
       AI_SCRAPER_WAIT_SECONDS: 15
       AI_SCRAPER_ATTEMPTS: 2
+      # A wedged preset is killed and the next one starts instead of the job
+      # spending its whole six hours on one chart.
+      AI_SCRAPER_PRESET_TIMEOUT_SECONDS: 1800
+      # Stay below timeout-minutes so the summary and artifacts are still written.
+      AI_SCRAPER_BUDGET_MINUTES: 300
 
     steps:
       - name: Checkout repository
@@ -99,11 +111,21 @@ jobs:
           set -euo pipefail
           python -c "import playwright; print('Playwright:', playwright.__file__)"
 
-     
+      # Twenty seconds instead of two full attempts per preset: an expired Google
+      # session fails every chart identically, so say so before the capture starts.
+      - name: Verify Soundcharts session
+        shell: bash
+        env:
+          AI_SCRAPER_BROWSER_STORAGE_STATE: ${{ runner.temp }}/soundcharts-storage-state.json
+          AI_SCRAPER_OUTPUT_ROOT: ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}
+        run: python scripts/preflight-soundcharts-session.py --output-dir "$AI_SCRAPER_OUTPUT_ROOT/preflight"
+
       - name: Run OpenAI Vision chart updater
         env:
           AI_SCRAPER_BROWSER_STORAGE_STATE: ${{ runner.temp }}/soundcharts-storage-state.json
           AI_SCRAPER_OUTPUT_ROOT: ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}
+        # A failing chart no longer cancels the other twenty-three; the runner
+        # reports every preset and exits non-zero only after all have had a turn.
         run: python scripts/run-ai-chart-updates.py
 
       - name: Upload chart run artifacts
@@ -115,5 +137,21 @@ jobs:
             ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}/run-summary.json
             ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}/**/chart-data.json
             ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}/**/run.log
+            ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}/**/preflight.png
           if-no-files-found: warn
           retention-days: 14
+
+  chart-freshness-watchdog:
+    # Daily, cheap, and separate from the capture: it only reads the songs table.
+    if: github.event_name == 'schedule' && github.event.schedule == '0 6 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Report chart data age
+        run: python scripts/audit-chart-freshness.py --max-age-days=9

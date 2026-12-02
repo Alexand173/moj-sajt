@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
+
+# The runner keeps its dashed CLI filename, so it has to be loaded by path.
+_RUNNER_PATH = Path(__file__).with_name("run-ai-chart-updates.py")
+
+
+def _load_runner() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("run_ai_chart_updates", _RUNNER_PATH)
+    if spec is None or spec.loader is None:  # pragma: no cover - broken checkout
+        raise RuntimeError(f"Could not load {_RUNNER_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+runner = _load_runner()
+
+
+def passed(preset: str) -> dict[str, object]:
+    return {"preset": preset, "status": "passed", "rows": 50, "capturedAt": "2026-12-01T00:00:00Z"}
+
+
+def failed(preset: str, failure: str = "data", detail: str = "[AI Agent] Error: table empty") -> dict[str, object]:
+    return {
+        "preset": preset,
+        "status": "failed",
+        "failure": failure,
+        "reason": "scraper exited with code 1",
+        "detail": detail,
+        "tail": [detail],
+    }
+
+
+class ClassifyFailureTests(unittest.TestCase):
+    def test_expired_session_is_auth(self) -> None:
+        log = "[AI Agent] Error: Soundcharts redirected to authentication. Refresh the storage-state secret."
+        self.assertEqual(runner.classify_failure(log), "auth")
+
+    def test_missing_storage_state_is_auth(self) -> None:
+        self.assertEqual(
+            runner.classify_failure("Soundcharts browser storage state was not found: /tmp/x.json"),
+            "auth",
+        )
+
+    def test_openai_key_rejection_is_auth(self) -> None:
+        self.assertEqual(
+            runner.classify_failure("[AI Agent] Error: OpenAI Vision request failed: Error code: 401"),
+            "auth",
+        )
+
+    def test_browser_and_network_noise_is_transient(self) -> None:
+        self.assertEqual(
+            runner.classify_failure("Timed out opening chart URL: https://app.soundcharts.com"),
+            "transient",
+        )
+        self.assertEqual(
+            runner.classify_failure("playwright._impl._errors.TargetClosedError: Page crashed"),
+            "transient",
+        )
+
+    def test_short_chart_is_data(self) -> None:
+        self.assertEqual(
+            runner.classify_failure("germany-rock: artifact validation failed: rows=12"),
+            "data",
+        )
+
+    def test_unknown_text_stays_unknown(self) -> None:
+        self.assertEqual(runner.classify_failure("something nobody wrote"), "unknown")
+
+
+class ResilientRunTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.root = Path(self.temp_dir.name)
+        self.summary_path = self.root / "run-summary.json"
+        self.addCleanup(os.environ.pop, "GITHUB_STEP_SUMMARY", None)
+
+    def run_main(self, argv: list[str]) -> tuple[int, str, str]:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = runner.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def base_args(self, presets: str) -> list[str]:
+        return ["--presets", presets, "--output-root", str(self.root), "--max-rows", "50"]
+
+    def test_one_bad_preset_does_not_cancel_the_rest(self) -> None:
+        presets = "germany-rock,france-pop,italy-pop"
+        with patch.object(
+            runner,
+            "run_preset",
+            side_effect=[failed("germany-rock"), passed("france-pop"), passed("italy-pop")],
+        ) as mocked:
+            code, _stdout, stderr = self.run_main(self.base_args(presets))
+
+        self.assertEqual(mocked.call_count, 3)
+        self.assertEqual(code, 1)
+        self.assertIn("2/3 charts updated", stderr)
+
+        summary = json.loads(self.summary_path.read_text(encoding="utf-8"))
+        self.assertFalse(summary["success"])
+        self.assertEqual(summary["passed"], 2)
+        self.assertEqual(summary["failed"], 1)
+        self.assertNotIn("aborted", summary)
+
+    def test_failed_preset_reason_is_printed_inline(self) -> None:
+        with patch.object(runner, "run_preset", return_value=failed("germany-rock")):
+            _code, _stdout, stderr = self.run_main(self.base_args("germany-rock,france-pop"))
+
+        self.assertIn("FAILED germany-rock [data]", stderr)
+        self.assertIn("[AI Agent] Error: table empty", stderr)
+
+    def test_expired_session_stops_the_run_immediately(self) -> None:
+        with patch.object(
+            runner,
+            "run_preset",
+            side_effect=[failed("germany-rock", failure="auth", detail="Refresh the storage-state secret.")],
+        ) as mocked:
+            code, _stdout, stderr = self.run_main(self.base_args("germany-rock,france-pop,italy-pop"))
+
+        self.assertEqual(mocked.call_count, 1, "the remaining presets must not be attempted")
+        self.assertEqual(code, 1)
+        self.assertIn("STOPPING", stderr)
+        self.assertIn("SOUNDCHARTS_STORAGE_STATE_B64", stderr)
+
+        summary = json.loads(self.summary_path.read_text(encoding="utf-8"))
+        self.assertEqual(summary["aborted"], "auth")
+
+    def test_all_passing_presets_exit_zero(self) -> None:
+        with patch.object(runner, "run_preset", side_effect=lambda preset, **_: passed(preset)):
+            code, stdout, _stderr = self.run_main(self.base_args("germany-rock,france-pop"))
+
+        self.assertEqual(code, 0)
+        self.assertIn("All 2 chart presets passed", stdout)
+        summary = json.loads(self.summary_path.read_text(encoding="utf-8"))
+        self.assertTrue(summary["success"])
+
+    def test_remaining_presets_are_deferred_when_the_budget_runs_out(self) -> None:
+        # The clock jumps past the budget between the first and second preset.
+        clock = iter([0.0, 0.0, 10_000.0, 10_000.0, 10_000.0, 10_000.0])
+        with patch.object(runner, "run_preset", side_effect=lambda preset, **_: passed(preset)), patch.object(
+            runner.time, "monotonic", side_effect=lambda: next(clock, 10_000.0)
+        ):
+            code, _stdout, stderr = self.run_main(
+                self.base_args("germany-rock,france-pop,italy-pop") + ["--budget-minutes", "1"]
+            )
+
+        self.assertEqual(code, 1)
+        self.assertIn("DEFERRED", stderr)
+        summary = json.loads(self.summary_path.read_text(encoding="utf-8"))
+        statuses = [row["status"] for row in summary["results"]]
+        self.assertEqual(statuses, ["passed", "deferred", "deferred"])
+
+    def test_step_summary_names_the_failure_and_the_fix(self) -> None:
+        summary_file = self.root / "step-summary.md"
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary_file)
+
+        with patch.object(
+            runner,
+            "run_preset",
+            side_effect=[
+                failed("germany-rock", failure="auth", detail="Refresh the storage-state secret."),
+            ],
+        ):
+            self.run_main(self.base_args("germany-rock,france-pop"))
+
+        written = summary_file.read_text(encoding="utf-8")
+        self.assertIn("germany-rock", written)
+        self.assertIn("failed (auth)", written)
+        self.assertIn("Refresh SOUNDCHARTS_STORAGE_STATE_B64", written)
+
+
+if __name__ == "__main__":
+    unittest.main()
