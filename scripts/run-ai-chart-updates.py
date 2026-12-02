@@ -197,20 +197,30 @@ def validate_artifact(path: Path, *, preset: str, target_rows: int) -> dict[str,
         if not isinstance(row, dict) or not str(row.get("youtube_id") or "").strip()
     )
 
+    # A missing video does not invalidate a ranked chart: the YouTube Data API
+    # allows roughly a hundred searches a day, so anything beyond that falls back
+    # to public search and some lookups come back empty. Refusing the upload then
+    # discarded every other row of that chart. The rank structure has to be whole;
+    # the video is an enrichment that a later run can fill in.
     if (
         len(rows) != target_rows
         or sorted(ranks) != expected_ranks
         or invalid_rank_rows
         or duplicate_ranks
         or missing_ranks
-        or rows_without_youtube
         or artifact.get("uploaded_to_supabase") != target_rows
     ):
         raise RuntimeError(
             f"{preset}: artifact validation failed: rows={len(rows)}, "
             f"invalid rank rows={invalid_rank_rows}, missing ranks={missing_ranks}, "
-            f"duplicate ranks={duplicate_ranks}, rows without YouTube ID={rows_without_youtube}, "
-            f"uploaded={artifact.get('uploaded_to_supabase')}."
+            f"duplicate ranks={duplicate_ranks}, uploaded={artifact.get('uploaded_to_supabase')}."
+        )
+
+    if rows_without_youtube:
+        print(
+            f"[{preset}] WARNING: {rows_without_youtube}/{target_rows} rows uploaded "
+            "without a YouTube ID.",
+            flush=True,
         )
 
     return {
@@ -412,11 +422,12 @@ def write_step_summary(summary_path: Path, summary: dict[str, Any]) -> None:
     else:
         lines.append("Every chart reached the `songs` table.")
         lines.append("")
-        lines.append("| Preset | Rows | Captured |")
-        lines.append("| --- | --- | --- |")
+        lines.append("| Preset | Rows | Rows without video | Captured |")
+        lines.append("| --- | --- | --- | --- |")
         for row in passed:
             lines.append(
                 f"| `{_escape_cell(row.get('preset'))}` | {_escape_cell(row.get('rows'))} "
+                f"| {_escape_cell(row.get('rowsWithoutYoutubeId', 0))} "
                 f"| {_escape_cell(row.get('capturedAt'))} |"
             )
 

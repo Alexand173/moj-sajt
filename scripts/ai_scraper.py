@@ -1072,8 +1072,17 @@ def validate_uploaded_chart_records(
     records: Sequence[dict[str, Any]],
     *,
     target_rows: int,
-) -> None:
-    """Refuse to write a partial chart to Supabase."""
+) -> int:
+    """Refuse a partial chart, and return how many rows lack a YouTube ID.
+
+    A missing video is not a missing chart. The YouTube Data API allows about
+    one hundred search calls a day, so a twenty-four chart backfill runs out of
+    quota partway through and every later lookup falls back to public search,
+    which sometimes finds nothing. Refusing the upload for one unresolved video
+    threw away the other forty-nine ranked rows — and the chart they belong to
+    stayed months out of date. The rank structure is the thing that must be
+    whole; the video is an enrichment that can be filled in later.
+    """
     if target_rows < 1:
         raise ScraperError("target_rows must be greater than zero.")
 
@@ -1101,19 +1110,22 @@ def validate_uploaded_chart_records(
     duplicate_ranks = sorted(rank for rank, count in rank_counts.items() if count > 1)
     invalid_ranks = sorted(set(invalid_ranks))
 
-    if (
-        len(records) != target_rows
-        or missing_ranks
-        or duplicate_ranks
-        or invalid_ranks
-        or rows_without_youtube
-    ):
+    if len(records) != target_rows or missing_ranks or duplicate_ranks or invalid_ranks:
         raise ScraperError(
             "Refusing Supabase upload for incomplete chart: "
             f"expected {target_rows} rows, got {len(records)}; "
             f"missing ranks={missing_ranks}, duplicate ranks={duplicate_ranks}, "
             f"invalid ranks={invalid_ranks}, rows without YouTube ID={rows_without_youtube}."
         )
+
+    if rows_without_youtube:
+        print(
+            f"[AI Agent] {rows_without_youtube}/{target_rows} rows have no YouTube ID; "
+            "uploading the ranked chart anyway.",
+            file=sys.stderr,
+        )
+
+    return rows_without_youtube
 
 
 
@@ -1166,8 +1178,10 @@ def _song_payloads(records: Sequence[dict[str, Any]], *, year: int) -> list[dict
             {
                 "title": record["title"],
                 "artist_name": record["artist_name"],
-                "slika_url": record["slika_url"],
-                "youtube_id": record["youtube_id"],
+                # An unresolved video leaves these empty rather than null; the
+                # songs table rejects nulls on the not-null columns.
+                "slika_url": record.get("slika_url") or "",
+                "youtube_id": record.get("youtube_id") or "",
                 "region": record["region"],
                 "genre_id": record["genre_id"],
                 "genre": record["genre"],
@@ -1751,6 +1765,7 @@ def fetch_chartmetric_data(
         "rows": chart_records,
         "uploaded_to_supabase": uploaded,
         "pruned_stale_rows": pruned_stale_rows,
+        "rows_without_youtube_id": 0,
     }
 
     def write_artifact() -> None:
@@ -1763,7 +1778,9 @@ def fetch_chartmetric_data(
 
     try:
         if upload:
-            validate_uploaded_chart_records(chart_records, target_rows=target_rows)
+            artifact["rows_without_youtube_id"] = validate_uploaded_chart_records(
+                chart_records, target_rows=target_rows
+            )
             uploaded = upsert_songs_to_supabase(chart_records, year=(today or date.today()).year)
             if replace_chart:
                 pruned_stale_rows = prune_stale_chart_rows(chart_records)

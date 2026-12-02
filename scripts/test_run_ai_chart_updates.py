@@ -29,6 +29,16 @@ def _load_runner() -> ModuleType:
 runner = _load_runner()
 
 
+def _load_scraper() -> ModuleType:
+    """The scraper lives beside the tests and imports its optional deps lazily."""
+    scripts_dir = str(Path(__file__).parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import ai_scraper
+
+    return ai_scraper
+
+
 def passed(preset: str) -> dict[str, object]:
     return {"preset": preset, "status": "passed", "rows": 50, "capturedAt": "2026-12-01T00:00:00Z"}
 
@@ -79,6 +89,104 @@ class ClassifyFailureTests(unittest.TestCase):
 
     def test_unknown_text_stays_unknown(self) -> None:
         self.assertEqual(runner.classify_failure("something nobody wrote"), "unknown")
+
+
+def write_artifact(path: Path, *, rows: int, uploaded: int, unresolved: int = 0) -> None:
+    payload_rows = [
+        {
+            "rank": rank,
+            "title": f"Song {rank}",
+            "artist_name": f"Artist {rank}",
+            "youtube_id": "" if rank <= unresolved else f"video{rank}",
+        }
+        for rank in range(1, rows + 1)
+    ]
+    path.write_text(
+        json.dumps({"rows": payload_rows, "uploaded_to_supabase": uploaded, "captured_at": "2026-12-02T00:00:00Z"}),
+        encoding="utf-8",
+    )
+
+
+class ArtifactValidationTests(unittest.TestCase):
+    """A missing video must not discard a whole ranked chart."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.path = Path(self.temp_dir.name) / "chart-data.json"
+
+    def test_rows_without_a_video_still_pass_and_are_reported(self) -> None:
+        write_artifact(self.path, rows=5, uploaded=5, unresolved=2)
+
+        result = runner.validate_artifact(self.path, preset="germany-rock", target_rows=5)
+
+        self.assertEqual(result["rows"], 5)
+        self.assertEqual(result["rowsWithoutYoutubeId"], 2)
+
+    def test_a_missing_rank_still_fails(self) -> None:
+        self.path.write_text(
+            json.dumps(
+                {
+                    "rows": [
+                        {"rank": 1, "youtube_id": "a"},
+                        {"rank": 3, "youtube_id": "b"},
+                    ],
+                    "uploaded_to_supabase": 2,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "missing ranks"):
+            runner.validate_artifact(self.path, preset="germany-rock", target_rows=2)
+
+    def test_a_partial_upload_still_fails(self) -> None:
+        write_artifact(self.path, rows=5, uploaded=3)
+
+        with self.assertRaisesRegex(RuntimeError, "artifact validation failed"):
+            runner.validate_artifact(self.path, preset="germany-rock", target_rows=5)
+
+
+class ScraperUploadGuardTests(unittest.TestCase):
+    """The scraper-side guard must agree with the runner-side one."""
+
+    def records(self, *, unresolved: int) -> list[dict[str, object]]:
+        return [
+            {
+                "rank": rank,
+                "title": f"Song {rank}",
+                "artist_name": f"Artist {rank}",
+                "youtube_id": "" if rank <= unresolved else f"video{rank}",
+                "slika_url": "",
+                "region": "GERMANY",
+                "genre_id": 1,
+                "genre": "rock",
+            }
+            for rank in range(1, 4)
+        ]
+
+    def test_unresolved_videos_are_counted_not_refused(self) -> None:
+        scraper = _load_scraper()
+        unresolved = scraper.validate_uploaded_chart_records(self.records(unresolved=2), target_rows=3)
+        self.assertEqual(unresolved, 2)
+
+    def test_duplicate_ranks_are_still_refused(self) -> None:
+        scraper = _load_scraper()
+        records = self.records(unresolved=0)
+        records[2]["rank"] = 2
+
+        with self.assertRaisesRegex(RuntimeError, "duplicate ranks"):
+            scraper.validate_uploaded_chart_records(records, target_rows=3)
+
+    def test_payloads_never_send_null_video_or_image(self) -> None:
+        scraper = _load_scraper()
+        records = self.records(unresolved=1)
+        records[2]["slika_url"] = None
+
+        payloads = scraper._song_payloads(records, year=2026)
+
+        self.assertEqual(payloads[0]["youtube_id"], "")
+        self.assertEqual(payloads[2]["slika_url"], "")
 
 
 class ResilientRunTests(unittest.TestCase):

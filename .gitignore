@@ -43,6 +43,8 @@ next-env.d.ts
 # Python tooling
 __pycache__/
 *.py[cod]
+# Screenshots, run logs and chart artifacts; never commit a captured chart.
+.tmp/
 .tmp/soundcharts-storage-state.json
 .tmp/ai-scraper.lock
 
