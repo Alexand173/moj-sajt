@@ -6,33 +6,23 @@ export const dynamic = 'force-dynamic';
 /**
  * Whether a social provider can actually complete a sign-in.
  *
- * Instagram and TikTok are Supabase custom providers, so a misconfiguration is
- * invisible until someone clicks: Instagram sent visitors straight to Meta's
- * `Invalid Request: Invalid platform app` screen, and TikTok answered 400
- * because the provider does not exist in the project at all. Both stranded the
- * visitor mid-flow on a page they could not get back from.
+ * Spotify and TikTok are enabled from outside this repository, so a
+ * misconfiguration is invisible until someone clicks. The visitor is then
+ * stranded on the provider's own error screen, with no route back to the site —
+ * which is what a provider holding the wrong app credentials answers with
+ * (`Invalid platform app` was that screen).
  *
- * Google and Facebook are never probed. They are verified, and they keep their
- * single click without an extra round trip.
+ * Google and Facebook are verified and are never probed. They keep their single
+ * click without an extra round trip.
  *
- * Instagram is checked against the two mistakes that strand a visitor, both
- * visible in Supabase's own redirect before Meta is involved:
- *   1. the client id equals the Facebook app's id — Instagram requires a
- *      separate "Instagram App ID" from the Instagram product;
- *   2. the scope is one of the retired values (`user_profile`, `business_basic`,
- *      deprecated by Meta on 2025-01-27) instead of `instagram_business_basic`.
- * Both are read from the authorize redirect, so the answer corrects itself the
- * moment the provider is configured properly — no flag to remember.
+ * The check asks Supabase for its authorize redirect and reads the status
+ * instead of following it: a provider that is not enabled answers 400, and one
+ * that is answers 302. Nothing provider-specific is inspected, so enabling
+ * Spotify in the dashboard is all it takes for the button to start working —
+ * there is no flag to remember.
  */
-const KNOWN_PROVIDERS = ['google', 'facebook', 'custom:instagram', 'custom:tiktok'];
+const KNOWN_PROVIDERS = ['spotify', 'custom:tiktok'];
 const CALLBACK_PATH = '/auth/callback';
-const RETIRED_INSTAGRAM_SCOPES = new Set([
-  'user_profile',
-  'business_basic',
-  'business_content_publish',
-  'business_manage_comments',
-  'business_manage_messages',
-]);
 
 type AuthorizeProbe =
   | { ok: true; location: URL }
@@ -92,51 +82,15 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const context = { supabaseUrl, supabaseKey, origin: request.nextUrl.origin };
-
   try {
-    const probe = await probeAuthorize(provider, context);
-
-    if (!probe.ok) {
-      return NextResponse.json(
-        { available: false, reason: probe.reason },
-        { headers: { 'Cache-Control': 'private, max-age=300' } },
-      );
-    }
-
-    if (provider === 'custom:instagram') {
-      const clientId = probe.location.searchParams.get('client_id') || '';
-      const scope = probe.location.searchParams.get('scope') || '';
-      const scopes = scope.split(/[\s,]+/).filter(Boolean);
-      const retiredScope = scopes.find((value) => RETIRED_INSTAGRAM_SCOPES.has(value));
-
-      if (retiredScope) {
-        return NextResponse.json(
-          {
-            available: false,
-            reason: `Instagram still requests the retired scope "${retiredScope}"; it needs instagram_business_basic.`,
-          },
-          { headers: { 'Cache-Control': 'private, max-age=300' } },
-        );
-      }
-
-      const facebook = await probeAuthorize('facebook', context);
-      if (facebook.ok) {
-        const facebookClientId = facebook.location.searchParams.get('client_id') || '';
-        if (clientId && facebookClientId && clientId === facebookClientId) {
-          return NextResponse.json(
-            {
-              available: false,
-              reason: 'Instagram is using the Facebook app id; it needs the Instagram App ID.',
-            },
-            { headers: { 'Cache-Control': 'private, max-age=300' } },
-          );
-        }
-      }
-    }
+    const probe = await probeAuthorize(provider, {
+      supabaseUrl,
+      supabaseKey,
+      origin: request.nextUrl.origin,
+    });
 
     return NextResponse.json(
-      { available: true, reason: null },
+      { available: probe.ok, reason: probe.ok ? null : probe.reason },
       { headers: { 'Cache-Control': 'private, max-age=300' } },
     );
   } catch (error: unknown) {

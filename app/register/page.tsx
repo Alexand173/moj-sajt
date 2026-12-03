@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { getOAuthRedirect, isProviderAvailable, PROVIDER_LABELS } from '@/lib/oauth';
 import { syncCurrentUserProfile } from '@/lib/profile-sync-client';
 
-type SocialProvider = 'google' | 'facebook' | 'custom:instagram' | 'custom:tiktok';
+type SocialProvider = 'google' | 'facebook' | 'spotify' | 'custom:tiktok';
 
 export default function RegisterPage() {
   const [email, setEmail] = useState('');
@@ -25,11 +25,11 @@ export default function RegisterPage() {
     setMessage('');
 
     try {
-      // Instagram and TikTok live in the Supabase dashboard, not in this
+      // Spotify and TikTok live in the Supabase dashboard, not in this
       // repository, so their readiness is only knowable at click time. Sending
       // someone to a provider that is not wired up strands them on the
       // provider's own error screen with no way back.
-      if (providerName.startsWith('custom:') && !(await isProviderAvailable(providerName))) {
+      if ((providerName === 'spotify' || providerName.startsWith('custom:')) && !(await isProviderAvailable(providerName))) {
         setMessage(
           `ERROR: ${PROVIDER_LABELS[providerName] ?? 'THIS PROVIDER'} SIGN-IN IS NOT CONNECTED YET — USE GOOGLE, FACEBOOK OR EMAIL.`,
         );
@@ -40,10 +40,10 @@ export default function RegisterPage() {
         provider: providerName,
         options: {
           redirectTo: getOAuthRedirect(),
-          // Instagram and TikTok are custom OAuth providers: Supabase has no
-          // scope for them, and the request is rejected before the provider can
-          // hand back the profile that fills the `profiles` row.
-          ...(providerName === 'custom:instagram' ? { scopes: 'user_profile' } : {}),
+          // TikTok is a custom OAuth provider: Supabase has no scope for it, and
+          // the request is rejected before the provider can hand back the
+          // profile that fills the `profiles` row. Spotify is native, so its
+          // scopes are Supabase's own and need no override here.
           ...(providerName === 'custom:tiktok' ? { scopes: 'user.info.basic' } : {}),
           queryParams: providerName === 'google' ? {
             access_type: 'offline',
@@ -138,13 +138,13 @@ export default function RegisterPage() {
             {socialProvider === 'facebook' ? 'OPENING...' : 'FACEBOOK'}
           </button>
           <button
-            onClick={() => handleSocialRegister('custom:instagram')}
+            onClick={() => handleSocialRegister('spotify')}
             disabled={loading || socialProvider !== null}
-            aria-busy={socialProvider === 'custom:instagram'}
+            aria-busy={socialProvider === 'spotify'}
             type="button"
             className="py-2.5 border-2 border-zinc-800 bg-zinc-900 hover:border-white hover:bg-zinc-800 transition text-xs font-bold tracking-tight text-center text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {socialProvider === 'custom:instagram' ? 'OPENING...' : 'INSTAGRAM'}
+            {socialProvider === 'spotify' ? 'OPENING...' : 'SPOTIFY'}
           </button>
           <button
             onClick={() => handleSocialRegister('custom:tiktok')}

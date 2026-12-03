@@ -5,8 +5,8 @@ import { createClient, type User } from '@supabase/supabase-js';
  *
  * Every provider writes the same row, which is why the metadata reading below is
  * deliberately generous: Google and Facebook return `given_name`/`name` and an
- * email, while the custom providers return a handle (`username`) and a picture,
- * and TikTok's default scope carries no email at all. A provider that returns
+ * email, Spotify a display name and a picture, and TikTok a handle (`username`)
+ * and a picture while its default scope carries no email at all. A provider that returns
  * less must not produce a blank profile — the fallback chain walks down to the
  * handle, then the email local part, and only then "User".
  */
@@ -63,15 +63,14 @@ function getSafeHttpUrl(value: unknown): string | null {
 }
 
 /**
- * Instagram returns `profile_picture_url`, TikTok `avatar_url`, Google
- * `avatar_url`/`picture`, and a custom OIDC provider may nest the URL under
- * `picture.data.url`. None of them may be a non-http URL.
+ * Spotify and Google return `picture`, TikTok `avatar_url`, and a custom OIDC
+ * provider may nest the URL under `picture.data.url`. None of them may be a
+ * non-http URL.
  */
 function getProviderAvatarUrl(metadata: Record<string, unknown>): string | null {
   const directAvatar = getSafeHttpUrl(metadata.avatar_url)
     || getSafeHttpUrl(metadata.picture)
     || getSafeHttpUrl(metadata.avatar_url_path)
-    || getSafeHttpUrl(metadata.profile_picture_url)
     || getSafeHttpUrl(metadata.avatar)
     || getSafeHttpUrl(metadata.profile_image_url);
   if (directAvatar) return directAvatar;
