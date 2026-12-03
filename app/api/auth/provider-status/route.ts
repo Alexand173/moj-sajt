@@ -4,36 +4,73 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 /**
- * Whether a social provider is actually wired up.
+ * Whether a social provider can actually complete a sign-in.
  *
  * Instagram and TikTok are Supabase custom providers, so a misconfiguration is
- * invisible until someone clicks: Instagram redirected straight to Meta's
- * `Invalid platform app` screen (the stored client id belonged to the Facebook
- * app, not an Instagram app), and TikTok returned a 400 because the provider
- * does not exist in the project at all. Both strands the visitor mid-flow with
- * nothing to recover from, on a page they cannot get back from.
+ * invisible until someone clicks: Instagram sent visitors straight to Meta's
+ * `Invalid Request: Invalid platform app` screen, and TikTok answered 400
+ * because the provider does not exist in the project at all. Both stranded the
+ * visitor mid-flow on a page they could not get back from.
  *
- * The check asks Supabase's own authorize endpoint and reads the answer:
- * a 3xx means the provider exists and is enabled, a 4xx means it does not.
- * Google and Facebook skip this — they are known good and stay one click.
+ * Google and Facebook are never probed. They are verified, and they keep their
+ * single click without an extra round trip.
+ *
+ * Instagram is checked against the two mistakes that strand a visitor, both
+ * visible in Supabase's own redirect before Meta is involved:
+ *   1. the client id equals the Facebook app's id — Instagram requires a
+ *      separate "Instagram App ID" from the Instagram product;
+ *   2. the scope is one of the retired values (`user_profile`, `business_basic`,
+ *      deprecated by Meta on 2025-01-27) instead of `instagram_business_basic`.
+ * Both are read from the authorize redirect, so the answer corrects itself the
+ * moment the provider is configured properly — no flag to remember.
  */
 const KNOWN_PROVIDERS = ['google', 'facebook', 'custom:instagram', 'custom:tiktok'];
 const CALLBACK_PATH = '/auth/callback';
+const RETIRED_INSTAGRAM_SCOPES = new Set([
+  'user_profile',
+  'business_basic',
+  'business_content_publish',
+  'business_manage_comments',
+  'business_manage_messages',
+]);
 
-/**
- * Providers whose Supabase entry can exist while the provider itself still
- * refuses the visitor.
- *
- * Instagram is exactly that today: Supabase answers 302 and the browser leaves
- * for Meta, which then shows `Invalid Request: Invalid platform app` because the
- * stored client id belongs to the Facebook app rather than an Instagram app.
- * The failure is three redirects deep — too deep to probe on every click — so
- * it is declared here and flipped from Vercel once a real Instagram app is
- * approved and the provider is verified end to end.
- */
-const READINESS_ENV: Record<string, string> = {
-  'custom:instagram': 'INSTAGRAM_AUTH_READY',
-};
+type AuthorizeProbe =
+  | { ok: true; location: URL }
+  | { ok: false; reason: string };
+
+async function probeAuthorize(
+  provider: string,
+  { supabaseUrl, supabaseKey, origin }: { supabaseUrl: string; supabaseKey: string; origin: string },
+): Promise<AuthorizeProbe> {
+  const authorizeUrl = new URL(`${supabaseUrl}/auth/v1/authorize`);
+  authorizeUrl.searchParams.set('provider', provider);
+  authorizeUrl.searchParams.set('redirect_to', `${origin}${CALLBACK_PATH}`);
+
+  const response = await fetch(authorizeUrl, {
+    // Read the redirect instead of following it: following hands back the
+    // provider's HTML page instead of a status we can judge.
+    redirect: 'manual',
+    headers: { apikey: supabaseKey, Accept: 'application/json' },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(6000),
+  });
+
+  if (response.status < 300 || response.status >= 400) {
+    return {
+      ok: false,
+      reason: `Provider is not enabled (Supabase answered ${response.status}).`,
+    };
+  }
+
+  const location = response.headers.get('location');
+  if (!location) return { ok: false, reason: 'Supabase did not redirect to the provider.' };
+
+  try {
+    return { ok: true, location: new URL(location) };
+  } catch {
+    return { ok: false, reason: 'Supabase redirected to an unreadable URL.' };
+  }
+}
 
 export async function GET(request: NextRequest) {
   const provider = request.nextUrl.searchParams.get('provider')?.trim() || '';
@@ -42,17 +79,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(
       { available: false, reason: 'Unknown provider.' },
       { status: 400, headers: { 'Cache-Control': 'no-store' } },
-    );
-  }
-
-  const readinessVariable = READINESS_ENV[provider];
-  if (readinessVariable && process.env[readinessVariable]?.trim().toLowerCase() !== 'true') {
-    return NextResponse.json(
-      {
-        available: false,
-        reason: `The provider is declared not ready; set ${readinessVariable}=true once it is verified.`,
-      },
-      { headers: { 'Cache-Control': 'no-store' } },
     );
   }
 
@@ -66,28 +92,51 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const origin = request.nextUrl.origin;
-  const authorizeUrl = new URL(`${supabaseUrl}/auth/v1/authorize`);
-  authorizeUrl.searchParams.set('provider', provider);
-  authorizeUrl.searchParams.set('redirect_to', `${origin}${CALLBACK_PATH}`);
+  const context = { supabaseUrl, supabaseKey, origin: request.nextUrl.origin };
 
   try {
-    const response = await fetch(authorizeUrl, {
-      // Read the redirect instead of following it: following would hand back a
-      // provider HTML page (Meta's error screen, for instance) instead of a
-      // status we can judge.
-      redirect: 'manual',
-      headers: { apikey: supabaseKey, Accept: 'application/json' },
-      cache: 'no-store',
-    });
+    const probe = await probeAuthorize(provider, context);
 
-    const available = response.status >= 300 && response.status < 400;
+    if (!probe.ok) {
+      return NextResponse.json(
+        { available: false, reason: probe.reason },
+        { headers: { 'Cache-Control': 'private, max-age=300' } },
+      );
+    }
+
+    if (provider === 'custom:instagram') {
+      const clientId = probe.location.searchParams.get('client_id') || '';
+      const scope = probe.location.searchParams.get('scope') || '';
+      const scopes = scope.split(/[\s,]+/).filter(Boolean);
+      const retiredScope = scopes.find((value) => RETIRED_INSTAGRAM_SCOPES.has(value));
+
+      if (retiredScope) {
+        return NextResponse.json(
+          {
+            available: false,
+            reason: `Instagram still requests the retired scope "${retiredScope}"; it needs instagram_business_basic.`,
+          },
+          { headers: { 'Cache-Control': 'private, max-age=300' } },
+        );
+      }
+
+      const facebook = await probeAuthorize('facebook', context);
+      if (facebook.ok) {
+        const facebookClientId = facebook.location.searchParams.get('client_id') || '';
+        if (clientId && facebookClientId && clientId === facebookClientId) {
+          return NextResponse.json(
+            {
+              available: false,
+              reason: 'Instagram is using the Facebook app id; it needs the Instagram App ID.',
+            },
+            { headers: { 'Cache-Control': 'private, max-age=300' } },
+          );
+        }
+      }
+    }
 
     return NextResponse.json(
-      {
-        available,
-        reason: available ? null : `Provider is not enabled (Supabase answered ${response.status}).`,
-      },
+      { available: true, reason: null },
       { headers: { 'Cache-Control': 'private, max-age=300' } },
     );
   } catch (error: unknown) {
