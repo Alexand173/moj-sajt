@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
-import { getOAuthRedirect } from '@/lib/oauth';
+import { getOAuthRedirect, isProviderAvailable, PROVIDER_LABELS } from '@/lib/oauth';
 import { syncCurrentUserProfile } from '@/lib/profile-sync-client';
 
 type SocialProvider = 'google' | 'facebook' | 'custom:instagram' | 'custom:tiktok';
@@ -25,6 +25,17 @@ export default function RegisterPage() {
     setMessage('');
 
     try {
+      // Instagram and TikTok live in the Supabase dashboard, not in this
+      // repository, so their readiness is only knowable at click time. Sending
+      // someone to a provider that is not wired up strands them on the
+      // provider's own error screen with no way back.
+      if (providerName.startsWith('custom:') && !(await isProviderAvailable(providerName))) {
+        setMessage(
+          `ERROR: ${PROVIDER_LABELS[providerName] ?? 'THIS PROVIDER'} SIGN-IN IS NOT CONNECTED YET — USE GOOGLE, FACEBOOK OR EMAIL.`,
+        );
+        return;
+      }
+
       const { error } = await supabase.auth.signInWithOAuth({
         provider: providerName,
         options: {
