@@ -4,7 +4,6 @@ import { createClient } from '@supabase/supabase-js';
 import { revalidatePath } from 'next/cache';
 import sharp from 'sharp'; 
 import * as cheerio from 'cheerio';
-import { getArtistData } from './spotify';
 import { normalizeCityName } from '@/lib/concert-city';
 
 // DEFINIŠI SUPABASE NA VRHU (Globalni scope)
