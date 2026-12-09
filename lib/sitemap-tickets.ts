@@ -53,6 +53,16 @@ type FestivalSitemapRow = {
 /** PostgREST answers at most 1000 rows per response; festivals are far below it. */
 const FESTIVAL_PAGE_SIZE = 1000;
 
+type FestivalRoutes = {
+  entries: SitemapEntry[];
+  /**
+   * Newest `updated_at` per region. A festival hub (`/festivals/<region>`) has no
+   * row of its own, but its content changes exactly when one of its festivals does,
+   * so the newest child is the honest `<lastmod>` for the hub.
+   */
+  regionLastModified: Map<string, string>;
+};
+
 /**
  * **Upcoming festivals only.** A festival page for a date that has passed is the
  * one thing a festivals sitemap must never advertise: the guide is a calendar of
@@ -61,9 +71,9 @@ const FESTIVAL_PAGE_SIZE = 1000;
  * The region comes from the row itself rather than a fixed list, because the
  * festival table stores whichever slug the importer used.
  */
-async function getFestivalRoutes(): Promise<SitemapEntry[]> {
+async function getFestivalRoutes(): Promise<FestivalRoutes> {
   const supabase = getPublicSupabaseClient();
-  if (!supabase) return [];
+  if (!supabase) return { entries: [], regionLastModified: new Map() };
 
   const today = new Date().toISOString();
 
@@ -76,6 +86,7 @@ async function getFestivalRoutes(): Promise<SitemapEntry[]> {
 
   let rows: FestivalSitemapRow[] = [];
   let hasUpdatedAt = true;
+  const empty: FestivalRoutes = { entries: [], regionLastModified: new Map() };
 
   const { data, error } = await query('id, region, date_start, updated_at');
 
@@ -93,30 +104,42 @@ async function getFestivalRoutes(): Promise<SitemapEntry[]> {
       const retry = await query('id, region, date_start');
       if (retry.error) {
         console.warn('Could not load festival URLs for sitemap:', retry.error.message);
-        return [];
+        return empty;
       }
       rows = (retry.data || []) as unknown as FestivalSitemapRow[];
     } else {
       console.warn('Could not load festival URLs for sitemap:', error.message);
-      return [];
+      return empty;
     }
   } else {
     rows = (data || []) as unknown as FestivalSitemapRow[];
   }
 
-  return rows
+  const regionLastModified = new Map<string, string>();
+  const entries = rows
     .filter((festival) => festival.id !== null && festival.region)
-    .map((festival) => ({
-      url: `/festivals/${encodeURIComponent(String(festival.region))}/${encodeURIComponent(String(festival.id))}`,
-      priority: 0.7,
-      changeFrequency: 'weekly' as const,
-      /**
-       * A real modification time once the trigger exists. Never `date_start`: that
-       * is when the festival happens, and an unreliable lastmod is discounted for
-       * the whole file.
-       */
-      lastModified: hasUpdatedAt ? festival.updated_at || undefined : undefined,
-    }));
+    .map((festival) => {
+      const region = String(festival.region);
+
+      if (hasUpdatedAt && festival.updated_at) {
+        const current = regionLastModified.get(region);
+        if (!current || festival.updated_at > current) regionLastModified.set(region, festival.updated_at);
+      }
+
+      return {
+        url: `/festivals/${encodeURIComponent(region)}/${encodeURIComponent(String(festival.id))}`,
+        priority: 0.7,
+        changeFrequency: 'weekly' as const,
+        /**
+         * A real modification time once the trigger exists. Never `date_start`: that
+         * is when the festival happens, and an unreliable lastmod is discounted for
+         * the whole file.
+         */
+        lastModified: hasUpdatedAt ? festival.updated_at || undefined : undefined,
+      };
+    });
+
+  return { entries, regionLastModified };
 }
 
 export async function loadTicketSitemapEntries(): Promise<SitemapEntry[]> {
@@ -135,13 +158,15 @@ export async function loadTicketSitemapEntries(): Promise<SitemapEntry[]> {
     url: `/festivals/${region}`,
     priority: 0.9,
     changeFrequency: 'daily',
+    // The newest festival in the region is what changes that hub's content.
+    lastModified: festivals.regionLastModified.get(region),
   }));
 
   // A URL can arrive twice (a region in both the configured list and the feed), so
   // keep the first occurrence of each.
   return Array.from(
     new Map(
-      [...ticketHubs, ...tickets.hubs, ...festivalHubs, ...festivals].map((entry) => [entry.url, entry]),
+      [...ticketHubs, ...tickets.hubs, ...festivalHubs, ...festivals.entries].map((entry) => [entry.url, entry]),
     ).values(),
   );
 }

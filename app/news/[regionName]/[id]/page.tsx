@@ -287,15 +287,15 @@ export default async function SingleNewsPage({
   const pageUrl = getArticlePageUrl(regionName, canonicalSegment);
   /**
    * The artist this story is about, and a link to a profile that actually resolves.
-   * Null when the roster does not recognise a name, or when the artist has no page
-   * in this region — a link to a 404 would be worse than none.
+   * Null when the roster does not recognise a name, or when the artist has no
+   * concerts on sale anywhere — a link to a 404 would be worse than none. The region
+   * is not the article's: the link goes to wherever the artist is actually touring.
    */
   const artistLink = hasValidatedRewrite
     ? await resolveNewsArtistLink({
         title: aiArticle.seoTitle,
         description: aiArticle.seoDescription,
         body: aiArticle.articleContent,
-        region: regionName,
       })
     : null;
   const breadcrumbSchema = createBreadcrumbListSchema([
