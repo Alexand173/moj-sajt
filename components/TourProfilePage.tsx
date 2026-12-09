@@ -1,4 +1,4 @@
-/* eslint-disable @next/next/no-img-element */
+﻿/* eslint-disable @next/next/no-img-element */
 
 import Link from 'next/link';
 import {
@@ -18,7 +18,7 @@ import TourProfileHeroSlideshow from '@/components/TourProfileHeroSlideshow';
 import VenuePreviewCard from '@/components/VenuePreviewCard';
 import { generisiAffiliateLink } from '@/lib/ticket-affiliate';
 import { getYouTubeEmbedUrl } from '@/lib/news-media';
-import type { TourPageData } from '@/lib/tour-profile';
+import type { ArtistProfileData } from '@/lib/tour-profile';
 import type { TourVenue } from '@/lib/tour-profile-core';
 import { createBreadcrumbListSchema, createMusicEventSchema, createVideoObjectSchema, toAbsoluteSiteUrl } from '@/lib/seo-schema';
 
@@ -48,11 +48,11 @@ function formatEventDate(value: string) {
   };
 }
 
-function uniqueCities(events: TourPageData['group']['events']): string[] {
+function uniqueCities(events: ArtistProfileData['group']['events']): string[] {
   return Array.from(new Set(events.map((event) => event.city || event.location.split(',')[0]).filter(Boolean)));
 }
 
-function createVenues(profileVenues: TourVenue[], events: TourPageData['group']['events']): TourVenue[] {
+function createVenues(profileVenues: TourVenue[], events: ArtistProfileData['group']['events']): TourVenue[] {
   const eventVenues = events.map((event) => ({
     name: event.location.split(',')[0].trim(),
     city: event.city || event.location.split(',').slice(-1)[0]?.trim() || 'Tour stop',
@@ -68,8 +68,29 @@ function createVenues(profileVenues: TourVenue[], events: TourPageData['group'][
   }).slice(0, 6);
 }
 
-function TourTicketPanel({ data }: { data: TourPageData }) {
+function TourTicketPanel({ data }: { data: ArtistProfileData }) {
   const events = data.group.events;
+
+  /**
+   * A published profile keeps its page after the run ends, so the panel has to say
+   * that plainly rather than render an empty list.
+   */
+  if (events.length === 0) {
+    return (
+      <section aria-labelledby="tour-ticket-dates" className="border border-line bg-white p-5 sm:p-6">
+        <div className="mb-4 flex items-center gap-2">
+          <Ticket aria-hidden="true" className="size-4 text-accent-red" />
+          <h2 id="tour-ticket-dates" className="text-[10px] font-black tracking-[0.25em] text-ink uppercase">Official ticket dates</h2>
+        </div>
+        <p className="text-sm leading-relaxed text-muted">
+          No {data.profile.canonicalName} dates are on sale right now. This profile stays up with the full tour history and the albums, so check back when the next run is announced.
+        </p>
+        <Link href="/tickets" className="mt-5 flex min-h-12 w-full items-center justify-center bg-ink px-4 py-3 text-[10px] font-black tracking-[0.18em] text-white uppercase transition-colors hover:bg-accent-red">
+          Browse artists on sale
+        </Link>
+      </section>
+    );
+  }
 
   return (
     <section aria-labelledby="tour-ticket-dates" className="border border-line bg-white p-5 sm:p-6">
@@ -136,7 +157,7 @@ function AdPlaceholder({ artist }: { artist: string }) {
   );
 }
 
-function PopularSongs({ songs }: { songs: TourPageData['profile']['popularSongs'] }) {
+function PopularSongs({ songs }: { songs: ArtistProfileData['profile']['popularSongs'] }) {
   if (songs.length === 0) return null;
   return (
     <section aria-labelledby="popular-songs" className="border border-line bg-white p-5 sm:p-6">
@@ -200,8 +221,8 @@ function VideoFrame({ videoId, title, fallbackUrl }: { videoId?: string; title: 
   );
 }
 
-export default function TourProfilePage({ data }: { data: TourPageData }) {
-  const { profile, group, regionName, pageUrl } = data;
+export default function TourProfilePage({ data }: { data: ArtistProfileData }) {
+  const { profile, group, pageUrl, hasLiveDates } = data;
   const cities = uniqueCities(group.events);
   const venues = createVenues(profile.venues, group.events);
   const heroImages = Array.from(new Set([
@@ -213,7 +234,7 @@ export default function TourProfilePage({ data }: { data: TourPageData }) {
   const eventSummary = group.events.map((event) => `${formatEventDate(event.date).date} ${event.city || event.location}`).join(' · ');
   const breadcrumbSchema = createBreadcrumbListSchema([
     { name: 'Home', url: '/' },
-    { name: `${regionName.toUpperCase()} Tickets`, url: `/tickets/${encodeURIComponent(regionName)}` },
+    { name: 'Tickets', url: '/tickets' },
     { name: profile.canonicalName, url: pageUrl },
   ]);
   const groupSchema = {
@@ -254,8 +275,13 @@ export default function TourProfilePage({ data }: { data: TourPageData }) {
         <TourProfileHeroSlideshow artistName={profile.canonicalName} images={heroImages} />
         <div className="relative mx-auto flex min-h-[32rem] w-full max-w-[1600px] items-end px-6 pb-10 sm:min-h-[38rem] sm:px-10 sm:pb-14 lg:min-h-[44rem] lg:px-16">
           <div className="max-w-5xl">
-            <Link href={`/tickets/${regionName}`} className="inline-flex border-b border-white/50 pb-2 text-[10px] font-black tracking-[0.25em] text-white/70 uppercase transition-colors hover:border-white hover:text-white">← All tours</Link>
-            <p className="mt-6 text-[10px] font-black tracking-[0.28em] text-accent-red uppercase">Official tour · {group.events.length} dates</p>
+            <Link href="/tickets" className="inline-flex border-b border-white/50 pb-2 text-[10px] font-black tracking-[0.25em] text-white/70 uppercase transition-colors hover:border-white hover:text-white">← All tours</Link>
+            {/* The profile outlives the tour, so "0 dates" is a state, not an error. */}
+            <p className="mt-6 text-[10px] font-black tracking-[0.28em] text-accent-red uppercase">
+              {group.events.length > 0
+                ? `Official tour · ${group.events.length} ${group.events.length === 1 ? 'date' : 'dates'}`
+                : 'No dates on sale'}
+            </p>
             <h1 className="mt-3 text-[clamp(3.5rem,9vw,8.5rem)] font-black leading-[0.82] tracking-[-0.085em] text-white">{profile.canonicalName}: {profile.tourTitle}</h1>
             <p className="mt-5 max-w-2xl text-sm leading-relaxed text-white/70 sm:text-lg">{profile.tagline}</p>
           </div>
@@ -347,22 +373,35 @@ export default function TourProfilePage({ data }: { data: TourPageData }) {
           </section>
 
           <section aria-labelledby="on-the-road" className="mt-14 border-t border-line pt-12">
-            <SectionLabel><Ticket aria-hidden="true" className="size-3" /> On the road</SectionLabel>
-            <h2 id="on-the-road" className="text-3xl font-black tracking-[-0.06em] text-ink sm:text-5xl">{group.events.length} {group.events.length === 1 ? 'night' : 'nights'} · {cities.length} {cities.length === 1 ? 'city' : 'cities'}</h2>
+            <SectionLabel><Ticket aria-hidden="true" className="size-3" /> {hasLiveDates ? 'On the road' : 'Tour history'}</SectionLabel>
+            <h2 id="on-the-road" className="text-3xl font-black tracking-[-0.06em] text-ink sm:text-5xl">
+              {group.events.length} {group.events.length === 1 ? 'night' : 'nights'} · {cities.length} {cities.length === 1 ? 'city' : 'cities'}
+            </h2>
             <div className="mt-5 space-y-5 text-base leading-relaxed text-muted sm:text-lg">
-              <p>The {profile.tourTitle} run moves through {cities.join(', ') || 'the listed cities'} — a route chosen to match the scale of this production. Each stop is a live event with a current date and official ticket source in the panel beside this story.</p>
-              {eventSummary && <p>{eventSummary}. Dates and ticket availability can change, so use the official link for the latest seat map and purchase terms.</p>}
-              <p>Getting there is part of the night. Plan transit, parking, accessibility, and arrival time before the lights go down. Whatever ticket tier you choose, the official source is the safest place to start.</p>
+              {group.events.length > 0 ? (
+                <>
+                  <p>The {profile.tourTitle} run moves through {cities.join(', ') || 'the listed cities'} — a route chosen to match the scale of this production. Each stop is a live event with a current date and official ticket source in the panel beside this story.</p>
+                  {eventSummary && <p>{eventSummary}. Dates and ticket availability can change, so use the official link for the latest seat map and purchase terms.</p>}
+                  <p>Getting there is part of the night. Plan transit, parking, accessibility, and arrival time before the lights go down. Whatever ticket tier you choose, the official source is the safest place to start.</p>
+                </>
+              ) : (
+                <>
+                  <p>Every date MusicTop has on file for {profile.canonicalName} has already played, so this page keeps the record rather than a ticket panel. The profile is not removed when a tour ends — the schedule simply empties.</p>
+                  <p>When the next run is announced the dates appear here automatically. Until then, browse the artists currently on sale for a show you can still book.</p>
+                </>
+              )}
             </div>
           </section>
 
-          <section aria-labelledby="where-its-happening" className="mt-14">
-            <SectionLabel tone="blue"><Building2 aria-hidden="true" className="size-3" /> Where it&apos;s happening</SectionLabel>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {venues.map((venue, index) => <VenuePreviewCard key={`${venue.name}-${venue.city}`} venue={venue} index={index} />)}
-            </div>
-            <p className="mt-5 text-sm leading-relaxed text-muted">Venue details are a planning aid. Always confirm the event-day instructions on the official venue and Ticketmaster pages before travelling.</p>
-          </section>
+          {venues.length > 0 && (
+            <section aria-labelledby="where-its-happening" className="mt-14">
+              <SectionLabel tone="blue"><Building2 aria-hidden="true" className="size-3" /> Where it&apos;s happening</SectionLabel>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {venues.map((venue, index) => <VenuePreviewCard key={`${venue.name}-${venue.city}`} venue={venue} index={index} />)}
+              </div>
+              <p className="mt-5 text-sm leading-relaxed text-muted">Venue details are a planning aid. Always confirm the event-day instructions on the official venue and Ticketmaster pages before travelling.</p>
+            </section>
+          )}
 
           {profile.merch.length > 0 && (
             <section aria-labelledby="official-merch" className="mt-14 bg-ink p-6 text-white sm:p-8">

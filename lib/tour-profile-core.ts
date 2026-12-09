@@ -160,8 +160,64 @@ export function resolveArtistIdentity(
   };
 }
 
-export function canonicalArtistPath(regionName: string, artistSlug: string): string {
-  return `/tickets/${encodeURIComponent(regionName.toLowerCase())}/artist/${encodeURIComponent(artistSlug)}`;
+/**
+ * The one URL an artist profile has.
+ *
+ * It used to be `/tickets/<region>/artist/<slug>`, which made the same artist three
+ * different pages depending on which region a link happened to point at, and made a
+ * profile disappear the moment its tour left that region. The region is a property of
+ * a *date*, not of the artist, so the profile is region-less and lists every city it
+ * knows about.
+ */
+export function artistProfilePath(artistSlug: string): string {
+  return `/artist/${encodeURIComponent(artistSlug)}`;
+}
+
+/**
+ * Is this a person or a ticket listing?
+ *
+ * `koncerti.artist_name` is scraped from ticket pages, so it sometimes holds the
+ * event title instead of the act:
+ *
+ *   101 Voices - Depeche Mode Special Tribute (Logen Seat)
+ *   Bryson Tiller - Venue Premium Tickets
+ *   Gregory Porter Official BJCC Ticket + Hotel Packages
+ *   Kings of Leon - Live at the Domain
+ *
+ * Those rows used to be indistinguishable from an artist, because they only ever
+ * appeared inside a region's concert list. As profile URLs they become pages —
+ * and with live dates behind them, indexable ones. This is deliberately narrower
+ * than `isIndexableArtistName` in `lib/news-artists`: that guard rejects any digit,
+ * which would also drop Blink-182, U2 and 50 Cent.
+ */
+const EVENT_LISTING_VOCABULARY = /\b(?:tickets?|venue premium|packages?|hotel|cannot split|special tribute|live at|presents|in concert|concerts?|residency|seats?|tours?|festivals?|conducts|christmas concert)\b/i;
+
+export function looksLikeEventListing(rawName: string | null | undefined): boolean {
+  const normalized = normalizeArtistIdentity(rawName);
+  if (!normalized) return true;
+
+  // A real act is short. "Beykoz Kundura'da Bir Akşamüstü Konser Serisi · Coşkun
+  // Karademir Trio" is a night, not a band.
+  if (normalized.split(' ').length > 6) return true;
+
+  return EVENT_LISTING_VOCABULARY.test(rawName || '');
+}
+
+/**
+ * The key a name from two different tables can both be reduced to.
+ *
+ * Headline copy is normalised by `normalizeArtistText` (punctuation splits) and
+ * `koncerti.artist_name` by `normalizeArtistIdentity` (`&` becomes `and`), so
+ * "Simon & Garfunkel" arrives as `simon garfunkel` on one side and
+ * `simon and garfunkel` on the other — and their slugs diverge
+ * (`simon-garfunkel` vs `simon-and-garfunkel`). Dropping the joining `and` on both
+ * sides matches them without a lookup table.
+ */
+export function artistMatchKey(value: string | null | undefined): string {
+  return normalizeArtistIdentity(value)
+    .replace(/\band\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function mergeTicketRows(

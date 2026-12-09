@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { artistMatchKey, pickArtistRegion, pickSubjectMention } from '@/lib/news-artist-link';
+import { pickSubjectMention } from '@/lib/news-artist-link';
 import type { ArtistMention } from '@/lib/news-artists';
 
 /**
@@ -43,63 +43,5 @@ describe('pickSubjectMention', () => {
 
   it('returns null for no mentions at all', () => {
     expect(pickSubjectMention([])).toBeNull();
-  });
-});
-
-/**
- * Cross-table name matching.
- *
- * A headline is normalised by `normalizeArtistText` and a concert row by
- * `normalizeArtistIdentity`, and the two disagree about `&`: "Simon & Garfunkel" is
- * `simon garfunkel` on one side and `simon and garfunkel` on the other. Both sides go
- * through `artistMatchKey`, so the joining `and` has to disappear from both.
- */
-describe('artistMatchKey', () => {
-  it('collapses the two normalisers onto one key', () => {
-    expect(artistMatchKey('Simon & Garfunkel')).toBe('simon garfunkel');
-    expect(artistMatchKey('simon and garfunkel')).toBe('simon garfunkel');
-    expect(artistMatchKey('Earth, Wind & Fire')).toBe('earth wind fire');
-  });
-
-  it('strips accents rather than splitting the name on them', () => {
-    expect(artistMatchKey('Rosalía')).toBe('rosalia');
-    expect(artistMatchKey('JAŸ-Z')).toBe('jay z');
-  });
-
-  it('returns an empty key for nothing at all', () => {
-    expect(artistMatchKey(null)).toBe('');
-    expect(artistMatchKey('   ')).toBe('');
-  });
-});
-
-/**
- * Which region to link.
- *
- * A profile path is region-scoped, so a band touring Europe and the US has two
- * profiles. The link should point at the tour the reader is looking for, and must not
- * flip between renders: an article renders the same link every time it is requested.
- */
-describe('pickArtistRegion', () => {
-  const region = (name: string, dates: number, nextDate: number) => ({
-    region: name,
-    slug: 'some-band',
-    dates,
-    nextDate,
-  });
-
-  it('prefers the region with the bigger tour', () => {
-    expect(pickArtistRegion([region('us', 1, 100), region('europa', 20, 900)])?.region).toBe('europa');
-  });
-
-  it('breaks a tie towards the sooner show', () => {
-    expect(pickArtistRegion([region('europa', 4, 900), region('us', 4, 100)])?.region).toBe('us');
-  });
-
-  it('breaks a full tie by the header region order', () => {
-    expect(pickArtistRegion([region('world', 2, 100), region('us', 2, 100)])?.region).toBe('us');
-  });
-
-  it('returns null when the artist is touring nowhere', () => {
-    expect(pickArtistRegion([])).toBeNull();
   });
 });

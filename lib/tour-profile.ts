@@ -2,8 +2,10 @@ import { cache } from 'react';
 import { getYouTubeVideoId } from '@/lib/news-media';
 import { getPublicSupabaseClient } from '@/lib/supabase-public';
 import {
-  canonicalArtistPath,
+  artistMatchKey,
+  artistProfilePath,
   getSeedArtistIdentityDirectory,
+  looksLikeEventListing,
   mergeTicketRows,
   normalizeArtistIdentity,
   resolveArtistIdentity,
@@ -17,7 +19,9 @@ import {
 import { createFallbackTourProfile, getSeededTourProfile } from '@/lib/tour-profile-seeds';
 
 export {
-  canonicalArtistPath,
+  artistMatchKey,
+  artistProfilePath,
+  looksLikeEventListing,
   mergeTicketRows,
   normalizeArtistIdentity,
   resolveArtistIdentity,
@@ -179,44 +183,140 @@ async function loadStoredProfile(slug: string): Promise<TourProfileContent | nul
   }
 }
 
-export interface TourPageData {
-  regionName: string;
+export interface ArtistProfileData {
   requestedSlug: string;
   canonicalSlug: string;
   profile: TourProfileContent;
+  /** Always present; `events` is empty when nothing is on sale. */
   group: ArtistTicketGroup;
+  /** `/artist/<slug>` — the only URL a profile has. */
   pageUrl: string;
+  /** Region carrying the largest share of the run; null when there are no dates. */
+  regionName: string | null;
+  /** Every region with dates, biggest run first. */
+  regions: string[];
+  hasLiveDates: boolean;
 }
 
-export const getTourPageData = cache(async (
-  regionName: string,
-  requestedSlug: string,
-): Promise<TourPageData | null> => {
-  const groups = await getTicketGroups(regionName);
-  const directory = await getArtistIdentityDirectory();
-  const normalizedSlug = normalizeArtistIdentity(requestedSlug.replace(/-/g, ' '));
-  const identity = directory[normalizedSlug]
-    || resolveArtistIdentity(requestedSlug.replace(/-/g, ' '), directory);
+/** PostgREST answers at most 1000 rows per response, so this must page. */
+const CONCERT_ROW_PAGE = 1000;
+/** `koncerti` holds ~4,100 rows; the ceiling is a guard, not a target. */
+const CONCERT_ROW_CEILING = 20_000;
 
-  const canonicalSlug = identity.canonicalSlug || slugifyArtist(requestedSlug);
-  const group = groups.find((candidate) => candidate.artist_slug === canonicalSlug)
-    || groups.find((candidate) => normalizeArtistIdentity(candidate.artist_name) === normalizedSlug);
+export type ArtistConcertRow = TicketSourceRow & { region: string | null };
+
+/**
+ * Every concert row, once per request.
+ *
+ * The profile is region-less, so it needs the artist's dates across all regions at
+ * once — a per-region read would mean five queries and would still miss whichever
+ * region the reader never visits. Rows carry only the ticket columns, so 4,000 of
+ * them cost a few hundred kilobytes.
+ */
+export const loadArtistConcertRows = cache(async (): Promise<ArtistConcertRow[]> => {
+  const supabase = getPublicSupabaseClient();
+  if (!supabase) return [];
+
+  const rows: ArtistConcertRow[] = [];
+
+  for (let from = 0; from < CONCERT_ROW_CEILING; from += CONCERT_ROW_PAGE) {
+    try {
+      const { data, error } = await supabase
+        .from('koncerti')
+        .select(`${TICKET_COLUMNS}, region`)
+        // A stable sort is what makes offset paging repeatable.
+        .order('id', { ascending: true })
+        .range(from, from + CONCERT_ROW_PAGE - 1);
+
+      if (error) {
+        console.warn('Could not load concert rows for artist profiles:', error.message);
+        return rows;
+      }
+
+      const batch = (data || []) as unknown as ArtistConcertRow[];
+      rows.push(...batch);
+      if (batch.length < CONCERT_ROW_PAGE) break;
+    } catch (error: unknown) {
+      console.warn('Could not load concert rows for artist profiles:', error);
+      return rows;
+    }
+  }
+
+  return rows;
+});
+
+function eventTimestamp(value: string): number {
+  const timestamp = new Date(value).getTime();
+  return Number.isNaN(timestamp) ? Number.POSITIVE_INFINITY : timestamp;
+}
+
+/**
+ * A profile by slug, with no region in the decision.
+ *
+ * Two things this deliberately does that the region-scoped version could not:
+ *
+ *   1. It matches rows on `artistMatchKey` as well as the resolved identity, because
+ *      a headline and a concert listing normalise the same name differently.
+ *   2. It renders a profile that has no dates at all — a published or seeded profile
+ *      is a page whether or not the tour is still running, which is the whole point
+ *      of moving the region out of the URL.
+ */
+export const getArtistProfileData = cache(async (requestedSlug: string): Promise<ArtistProfileData | null> => {
+  const directory = await getArtistIdentityDirectory();
+
+  const requestedName = decodeURIComponent(requestedSlug).replace(/-/g, ' ');
+  const normalizedSlug = normalizeArtistIdentity(requestedName);
+  const identity = directory[normalizedSlug] || resolveArtistIdentity(requestedName, directory);
+
+  const canonicalSlug = identity.canonicalSlug || slugifyArtist(requestedName);
+  const requestedKey = artistMatchKey(requestedName);
+
+  const rows = await loadArtistConcertRows();
+  const mine = rows.filter((row) => {
+    if (!row.artist_name) return false;
+    if (requestedKey && artistMatchKey(row.artist_name) === requestedKey) return true;
+    return resolveArtistIdentity(row.artist_name, directory).canonicalSlug === canonicalSlug;
+  });
+
+  const groups = mergeTicketRows(mine, directory);
+  const group = groups.find((candidate) => candidate.artist_slug === canonicalSlug) ?? groups[0];
 
   const storedProfile = await loadStoredProfile(canonicalSlug);
   const seededProfile = getSeededTourProfile(canonicalSlug);
   const profile = storedProfile || seededProfile || (group ? createFallbackTourProfile(group) : null);
-  if (!profile || !group) return null;
-  const resolvedProfile = group.image_url
+  if (!profile) return null;
+
+  const events = [...(group?.events ?? [])].sort((left, right) => eventTimestamp(left.date) - eventTimestamp(right.date));
+
+  const regionCounts = new Map<string, number>();
+  for (const row of mine) {
+    const region = row.region?.trim().toLowerCase();
+    if (region) regionCounts.set(region, (regionCounts.get(region) ?? 0) + 1);
+  }
+  const regions = Array.from(regionCounts.entries())
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+    .map(([region]) => region);
+
+  const resolvedProfile = group?.image_url
     ? { ...profile, heroImageUrl: group.image_url }
     : profile;
 
   return {
-    regionName,
     requestedSlug,
     canonicalSlug: resolvedProfile.canonicalSlug,
     profile: resolvedProfile,
-    group,
-    pageUrl: canonicalArtistPath(regionName, profile.canonicalSlug),
+    group: {
+      artist_key: resolvedProfile.canonicalSlug,
+      artist_name: resolvedProfile.canonicalName,
+      artist_slug: resolvedProfile.canonicalSlug,
+      image_url: group?.image_url || resolvedProfile.heroImageUrl || '',
+      video_url: group?.video_url ?? null,
+      events,
+    },
+    pageUrl: artistProfilePath(resolvedProfile.canonicalSlug),
+    regionName: regions[0] ?? null,
+    regions,
+    hasLiveDates: events.some((event) => isLiveTourDate(event.date)),
   };
 });
 

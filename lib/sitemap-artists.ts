@@ -1,10 +1,11 @@
-import { loadConcertRegionRows } from '@/lib/ticket-regions';
 import type { SitemapEntry } from '@/lib/sitemap-xml';
 import {
-  canonicalArtistPath,
+  artistProfilePath,
   getArtistIdentityDirectory,
   getPublishedTourProfileSlugs,
   isLiveTourDate,
+  loadArtistConcertRows,
+  looksLikeEventListing,
   resolveArtistIdentity,
 } from '@/lib/tour-profile';
 import { getSeededTourProfile } from '@/lib/tour-profile-seeds';
@@ -12,59 +13,63 @@ import { getSeededTourProfile } from '@/lib/tour-profile-seeds';
 /**
  * Every artist profile that may be indexed.
  *
- * There is no `/artist/<slug>` route: a profile lives at
- * `/tickets/<region>/artist/<slug>`, is region-scoped, and `getTourPageData`
- * returns `null` unless that region has concert rows for the artist. So the unit
- * here is a **(region, artist)** pair, and the pairs come from `koncerti` — the
- * same source the page resolves against.
+ * The unit used to be a **(region, artist)** pair, because that was the shape of the
+ * route: `/tickets/<region>/artist/<slug>`. Now a profile is `/artist/<slug>`, so the
+ * unit is the artist — one URL no matter how many regions they are touring.
  *
- * The page's own indexability rule decides membership, not just "has tickets":
+ * Membership follows the page's own indexability rule, not just "has tickets":
  *
- *   shouldIndex = aiStatus === 'reviewed'
+ *   shouldIndex = aiStatus === 'reviewed'   (published profiles are reviewed)
  *              || contentOrigin === 'seeded'
- *              || hasLiveTourDates(group)
+ *              || hasLiveDates
  *
- * The ticket sitemap used to carry only the third case, so a published, reviewed
- * profile whose tour had finished was missing from every sitemap while the page
- * itself was happy to be indexed. This is that gap closed — and it still never
- * advertises a page that emits `noindex`.
+ * Published profiles are listed even with no dates at all, which is the gap this
+ * route exists to close — before, a finished tour silently removed the page from
+ * every sitemap while the page itself kept answering 200.
  */
 export async function loadArtistSitemapEntries(): Promise<SitemapEntry[]> {
-  const rows = await loadConcertRegionRows();
-  if (rows.length === 0) return [];
-
-  const [directory, publishedSlugs] = await Promise.all([
+  const [rows, directory, publishedSlugs] = await Promise.all([
+    loadArtistConcertRows(),
     getArtistIdentityDirectory(),
     getPublishedTourProfileSlugs(),
   ]);
 
-  const byUrl = new Map<string, { slug: string; live: boolean }>();
+  /** slug → whether any date is still ahead. */
+  const bySlug = new Map<string, boolean>();
 
   for (const row of rows) {
-    const region = row.region?.trim().toLowerCase();
     const artistName = row.artist_name?.trim();
-    if (!region || !artistName) continue;
+    if (!artistName) continue;
+    // Ticket pages name events, not only acts: "Kings of Leon - Live at the Domain"
+    // and "Gregory Porter Ticket + Hotel Packages" are listings, and a profile URL
+    // for one is a thin page nobody searched for.
+    if (looksLikeEventListing(artistName)) continue;
 
     const { canonicalSlug } = resolveArtistIdentity(artistName, directory);
     if (!canonicalSlug) continue;
 
-    const url = canonicalArtistPath(region, canonicalSlug);
-    const entry = byUrl.get(url) ?? { slug: canonicalSlug, live: false };
-    if (isLiveTourDate(row.date)) entry.live = true;
-    byUrl.set(url, entry);
+    const live = isLiveTourDate(row.date);
+    bySlug.set(canonicalSlug, Boolean(bySlug.get(canonicalSlug)) || live);
   }
 
-  return Array.from(byUrl.entries())
-    .filter(([, entry]) => (
-      entry.live
-      || publishedSlugs.has(entry.slug)
-      || Boolean(getSeededTourProfile(entry.slug))
-    ))
+  // A published profile is a page whether or not it has a tour to show.
+  for (const slug of publishedSlugs) {
+    if (!bySlug.has(slug)) bySlug.set(slug, false);
+  }
+
+  return Array.from(bySlug.entries())
+    /**
+     * The page's own rule, applied here as well: a fallback profile around a tour
+     * that has already played sets `robots: noindex`, and advertising a `noindex`
+     * URL costs crawl budget for nothing. Every artist with a date on file has a
+     * page — only the ones that may be indexed belong in the file.
+     */
+    .filter(([slug, live]) => live || publishedSlugs.has(slug) || Boolean(getSeededTourProfile(slug)))
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([url, entry]) => ({
-      url,
-      priority: entry.live ? 0.7 : 0.6,
+    .map(([slug, live]) => ({
+      url: artistProfilePath(slug),
+      priority: live ? 0.7 : 0.6,
       // A finished tour still has a page, but it changes rarely.
-      changeFrequency: entry.live ? 'daily' as const : 'monthly' as const,
+      changeFrequency: live ? 'daily' as const : 'monthly' as const,
     }));
 }

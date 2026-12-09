@@ -4,7 +4,7 @@ import { CalendarDays, MapPin, Ticket } from 'lucide-react';
 import { generisiAffiliateLink } from '@/lib/ticket-affiliate';
 import PaginationRail from '@/components/PaginationRail';
 import type { GroupedConcert } from '@/components/ticket-types';
-import { canonicalArtistPath, slugifyArtist } from '@/lib/tour-profile';
+import { artistProfilePath, slugifyArtist } from '@/lib/tour-profile';
 
 interface OfficialTicketDatesProps {
   data: GroupedConcert[];
@@ -14,7 +14,6 @@ interface OfficialTicketDatesProps {
   currentPage: number;
   totalPages: number;
   totalResults: number;
-  regionName: string;
   onPageChange: (page: number) => void;
 }
 
@@ -43,7 +42,6 @@ export default function OfficialTicketDates({
   currentPage,
   totalPages,
   totalResults,
-  regionName,
   onPageChange,
 }: OfficialTicketDatesProps) {
   return (
@@ -64,7 +62,7 @@ export default function OfficialTicketDates({
           {data.map((group) => (
             <article key={group.artist_name} className="mt-ticket-card group flex min-w-0 flex-col overflow-hidden border border-line bg-white transition-colors hover:border-ink">
               <Link
-                href={canonicalArtistPath(regionName, group.artist_slug || slugifyArtist(group.artist_name))}
+                href={artistProfilePath(group.artist_slug || slugifyArtist(group.artist_name))}
                 aria-label={`Open ${group.artist_name} tour profile`}
                 className="group/card relative block h-48 overflow-hidden bg-ink sm:h-52"
               >

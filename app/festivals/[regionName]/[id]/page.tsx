@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import { notFound, permanentRedirect } from 'next/navigation';
 import { CalendarDays, MapPin } from 'lucide-react';
 import StructuredData from '@/components/StructuredData';
-import { festivalYear } from '@/lib/festival-season';
+import { festivalDateRange, festivalYear } from '@/lib/festival-season';
 import { createBreadcrumbListSchema, createMusicEventSchema, createVideoObjectSchema } from '@/lib/seo-schema';
 import { getPublicSupabaseClient } from '@/lib/supabase-public';
 
@@ -30,9 +30,9 @@ export async function generateMetadata({
 }
 
 /**
- * The `festivals` table has no `date_end` column — the page used to pass
- * `fest.date_end` into the event schema anyway, so `endDate` was silently
- * `undefined` on every festival. Removed rather than pretended.
+ * `date_end` arrived with `20261209160000_add_festivals_date_end_updated_at`. Before
+ * that the page passed `fest.date_end` into the event schema anyway, so `endDate` was
+ * silently `undefined` on every festival; now the column is real and the schema says so.
  */
 type FestivalRecord = {
   name: string;
@@ -41,6 +41,7 @@ type FestivalRecord = {
   lineup: string[] | null;
   image_url: string[] | null;
   date_start: string | null;
+  date_end: string | null;
   video_id: string | null;
   tickets_url: string;
   /** The region the row belongs to, which the URL must agree with. */
@@ -80,6 +81,7 @@ export default async function FestivalDetailPage({
   }
 
   const year = festivalYear(fest.date_start);
+  const dates = festivalDateRange(fest.date_start, fest.date_end);
   const pageUrl = `/festivals/${encodeURIComponent(rowRegion || regionName)}/${encodeURIComponent(id)}`;
   const breadcrumbSchema = createBreadcrumbListSchema([
     { name: 'Home', url: '/' },
@@ -91,6 +93,8 @@ export default async function FestivalDetailPage({
         name: fest.name,
         description: fest.description,
         startDate: fest.date_start,
+        // The real end of the run, now that the column exists.
+        endDate: dates.endDate,
         location: fest.location,
         url: pageUrl,
         image: fest.image_url || undefined,
@@ -120,7 +124,12 @@ export default async function FestivalDetailPage({
         <header className="relative mb-14 border-b border-line pb-10">
           <p className="mt-kicker">Festival profile</p>
           <h1 className="mt-5 max-w-5xl text-[clamp(3.5rem,9vw,8rem)] font-black leading-[0.82] tracking-[-0.08em] text-ink uppercase">{fest.name}</h1>
-          <div className="mt-6 inline-flex max-w-full items-center gap-2 bg-ink px-4 py-2 text-xs font-black tracking-[0.12em] text-white uppercase"><MapPin aria-hidden="true" className="size-3 text-accent-blue" /><span className="truncate">{fest.location} · {year}</span></div>
+          <div className="mt-6 flex flex-wrap items-center gap-2">
+            <div className="inline-flex max-w-full items-center gap-2 bg-ink px-4 py-2 text-xs font-black tracking-[0.12em] text-white uppercase"><MapPin aria-hidden="true" className="size-3 text-accent-blue" /><span className="truncate">{fest.location} · {year}</span></div>
+            {dates.label && (
+              <div className="inline-flex items-center gap-2 border border-line bg-white px-4 py-2 text-xs font-black tracking-[0.12em] text-ink uppercase"><CalendarDays aria-hidden="true" className="size-3 text-accent-red" /><span>{dates.label}</span></div>
+            )}
+          </div>
         </header>
 
         <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-16">
