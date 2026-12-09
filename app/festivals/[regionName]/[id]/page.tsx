@@ -1,8 +1,9 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
-import { notFound } from 'next/navigation';
+import { notFound, permanentRedirect } from 'next/navigation';
 import { CalendarDays, MapPin } from 'lucide-react';
 import StructuredData from '@/components/StructuredData';
+import { festivalYear } from '@/lib/festival-season';
 import { createBreadcrumbListSchema, createMusicEventSchema, createVideoObjectSchema } from '@/lib/seo-schema';
 import { getPublicSupabaseClient } from '@/lib/supabase-public';
 
@@ -28,6 +29,11 @@ export async function generateMetadata({
   };
 }
 
+/**
+ * The `festivals` table has no `date_end` column — the page used to pass
+ * `fest.date_end` into the event schema anyway, so `endDate` was silently
+ * `undefined` on every festival. Removed rather than pretended.
+ */
 type FestivalRecord = {
   name: string;
   location: string;
@@ -35,9 +41,10 @@ type FestivalRecord = {
   lineup: string[] | null;
   image_url: string[] | null;
   date_start: string | null;
-  date_end?: string | null;
   video_id: string | null;
   tickets_url: string;
+  /** The region the row belongs to, which the URL must agree with. */
+  region: string | null;
 };
 
 export default async function FestivalDetailPage({
@@ -59,7 +66,21 @@ export default async function FestivalDetailPage({
 
   if (!fest) notFound();
 
-  const pageUrl = `/festivals/${encodeURIComponent(regionName)}/${encodeURIComponent(id)}`;
+  /**
+   * The row is found by id alone, so any region segment resolves. Once the refresh
+   * folds countries into the six site regions (`gb` → `uk`, `it` → `europa`), both
+   * the old and the new URL would answer 200 and each would declare itself
+   * canonical — one festival, two indexed pages. Redirect to the row's own region.
+   */
+  const rowRegion = fest.region?.trim().toLowerCase() || '';
+  if (rowRegion && rowRegion !== regionName.toLowerCase()) {
+    // Permanent: the region fold is not going to be reversed, so search engines
+    // should move the URL rather than keep asking.
+    permanentRedirect(`/festivals/${encodeURIComponent(rowRegion)}/${encodeURIComponent(id)}`);
+  }
+
+  const year = festivalYear(fest.date_start);
+  const pageUrl = `/festivals/${encodeURIComponent(rowRegion || regionName)}/${encodeURIComponent(id)}`;
   const breadcrumbSchema = createBreadcrumbListSchema([
     { name: 'Home', url: '/' },
     { name: `${regionName.toUpperCase()} Festivals`, url: `/festivals/${encodeURIComponent(regionName)}` },
@@ -70,7 +91,6 @@ export default async function FestivalDetailPage({
         name: fest.name,
         description: fest.description,
         startDate: fest.date_start,
-        endDate: fest.date_end,
         location: fest.location,
         url: pageUrl,
         image: fest.image_url || undefined,
@@ -100,7 +120,7 @@ export default async function FestivalDetailPage({
         <header className="relative mb-14 border-b border-line pb-10">
           <p className="mt-kicker">Festival profile</p>
           <h1 className="mt-5 max-w-5xl text-[clamp(3.5rem,9vw,8rem)] font-black leading-[0.82] tracking-[-0.08em] text-ink uppercase">{fest.name}</h1>
-          <div className="mt-6 inline-flex max-w-full items-center gap-2 bg-ink px-4 py-2 text-xs font-black tracking-[0.12em] text-white uppercase"><MapPin aria-hidden="true" className="size-3 text-accent-blue" /><span className="truncate">{fest.location} · 2026</span></div>
+          <div className="mt-6 inline-flex max-w-full items-center gap-2 bg-ink px-4 py-2 text-xs font-black tracking-[0.12em] text-white uppercase"><MapPin aria-hidden="true" className="size-3 text-accent-blue" /><span className="truncate">{fest.location} · {year}</span></div>
         </header>
 
         <div className="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-16">
@@ -125,7 +145,7 @@ export default async function FestivalDetailPage({
             </section>
 
             <section className="mb-20">
-              <h2 className="mb-8 flex items-center gap-3 text-xs font-black tracking-[0.3em] text-ink uppercase"><span className="h-px w-8 bg-accent-red" />Official 2026 lineup</h2>
+              <h2 className="mb-8 flex items-center gap-3 text-xs font-black tracking-[0.3em] text-ink uppercase"><span className="h-px w-8 bg-accent-red" />Official {year} lineup</h2>
               {fest.lineup && fest.lineup.length > 0 ? (
                 <div className="flex flex-wrap gap-x-8 gap-y-4 border-b border-line pb-12">
                   {fest.lineup.map((artist, index) => <span key={`${artist}-${index}`} className="text-3xl font-black leading-none tracking-[-0.06em] text-ink transition-colors hover:text-accent-red sm:text-5xl">{artist}</span>)}

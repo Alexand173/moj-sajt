@@ -1,85 +1,91 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { toFestivalCandidate, type TicketmasterFestivalEvent } from '@/lib/festival-relevance';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.SUPABASE_SERVICE_ROLE_KEY!
+  process.env.SUPABASE_SERVICE_ROLE_KEY!,
 );
 
-// Reči zbog kojih automatski brišemo događaj jer nije muzički festival
-const FORBIDDEN_KEYWORDS = [
-  'comedy', 'dino', 'dinosaur', 'expo', 'food', 'wine', 'beer', 
-  'exhibition', 'museum', 'theater', 'circus', 'magician', 
-  'basketball', 'tennis', 'match', 'monster jam', 'globetrotters'
-];
-
+/**
+ * Import one country's upcoming festivals from Ticketmaster.
+ *
+ * The filtering and the region mapping live in `lib/festival-relevance`, shared
+ * with `scripts/refresh-festivals.ts`. Both defects this route used to have are
+ * fixed there: it stored `region = countryCode`, which created `/festivals/gb` and
+ * `/festivals/it` pages no site link points at, and its keyword list let in a
+ * psychic medium show and VIP ticket bundles.
+ *
+ * Query param keeps the name `region` for the existing callers, but the value is a
+ * **country code**: `?region=gb`.
+ */
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
-    const region = searchParams.get('region') || 'us';
-    
-    const tmUrl = `https://app.ticketmaster.com/discovery/v2/events.json?apikey=${process.env.TICKETMASTER_API_KEY}&classificationId=KZFzniwnSyZfZ7v7n1&countryCode=${region.toUpperCase()}&size=50`;
-    
+    const country = (searchParams.get('region') || 'us').toLowerCase();
+    const startDateTime = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+    const tmUrl = 'https://app.ticketmaster.com/discovery/v2/events.json'
+      + `?apikey=${process.env.TICKETMASTER_API_KEY}`
+      + '&classificationName=festival'
+      + `&countryCode=${country.toUpperCase()}`
+      + `&startDateTime=${encodeURIComponent(startDateTime)}`
+      + '&size=50&sort=date,asc';
+
     const response = await fetch(tmUrl);
-    const data = await response.json();
-    const events = data._embedded?.events || [];
+    const data = (await response.json()) as {
+      _embedded?: { events?: TicketmasterFestivalEvent[] };
+      fault?: { faultstring?: string };
+    };
 
-    if (events.length === 0) return NextResponse.json({ message: "Nema festivala" });
+    if (!response.ok) {
+      return NextResponse.json({ error: data.fault?.faultstring || 'Ticketmaster refused the request.' }, { status: 502 });
+    }
 
-    // 1. Mapiranje i čišćenje nemuzičkih događaja
-    const formatted = events
-      .map((e: any) => {
-        const name = e.name || '';
-        const description = e.info || "No description available";
-        const lineup = e._embedded?.attractions?.map((a: any) => a.name) || [];
+    const events = data._embedded?.events ?? [];
+    if (events.length === 0) return NextResponse.json({ message: 'Nema festivala' });
 
-        // Provera da li ime ili opis sadrže zabranjene reči
-        const isForbidden = FORBIDDEN_KEYWORDS.some(keyword => 
-          name.toLowerCase().includes(keyword) || description.toLowerCase().includes(keyword)
-        );
+    const candidates = new Map<string, NonNullable<ReturnType<typeof toFestivalCandidate>>>();
 
-        // Ako sadrži zabranjenu reč ILI nema uopšte line-up izvođača, preskačemo ga
-        if (isForbidden || lineup.length === 0) {
-          return null; 
-        }
+    for (const event of events) {
+      const candidate = toFestivalCandidate(event, country);
+      if (!candidate) continue;
 
-        return {
-          name: name,
-          date_start: e.dates?.start?.localDate,
-          location: e._embedded?.venues?.[0]?.name || 'TBA',
-          region: region.toLowerCase(),
-          tickets_url: e.url,
-          description: description,
-          video_id: e._embedded?.videos?.[0]?.id || null, 
-          image_url: e.images?.map((img: any) => img.url) || [],
-          lineup: lineup
-        };
-      })
-      .filter((item: any) => item !== null); // Izbacujemo sve null vrednosti
+      // One row per name: the table's unique index is on `name`.
+      const key = candidate.name.toLowerCase();
+      const current = candidates.get(key);
+      if (!current || candidate.date_start < current.date_start) candidates.set(key, candidate);
+    }
 
-    if (formatted.length === 0) return NextResponse.json({ message: "Nema validnih muzičkih festivala nakon filtriranja." });
+    const cleanData = Array.from(candidates.values());
+    if (cleanData.length === 0) {
+      return NextResponse.json({ message: 'Nema validnih muzičkih festivala nakon filtriranja.' });
+    }
 
-    // 2. FILTRIRANJE DUPLIKATA PO IMENU
-    const uniqueMap = new Map();
-    formatted.forEach((item: any) => {
-        const key = item.name;
-        uniqueMap.set(key, item);
-    });
-    const cleanData = Array.from(uniqueMap.values());
-
-    // 3. Upsert u bazu
+    // `date_end` is collected but the column does not exist, so it is not sent.
     const { error } = await supabase
       .from('festivals')
-      .upsert(cleanData, { 
-        onConflict: 'name'
-      });
+      .upsert(
+        cleanData.map((candidate) => ({
+          name: candidate.name,
+          region: candidate.region,
+          date_start: candidate.date_start,
+          location: candidate.location,
+          tickets_url: candidate.tickets_url,
+          description: candidate.description,
+          lineup: candidate.lineup,
+          image_url: candidate.image_url,
+          video_id: candidate.video_id,
+        })),
+        { onConflict: 'name' },
+      );
 
     if (error) throw error;
 
-    return NextResponse.json({ status: "Success", region, saved: cleanData.length });
-
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ status: 'Success', country, region: cleanData[0]?.region ?? null, saved: cleanData.length });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Unknown error';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
 

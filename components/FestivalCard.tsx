@@ -1,4 +1,5 @@
-import { ExternalLink, MapPin } from 'lucide-react';
+import Link from 'next/link';
+import { ArrowRight, ExternalLink, MapPin } from 'lucide-react';
 
 export interface FestivalCardData {
   id: string;
@@ -7,18 +8,34 @@ export interface FestivalCardData {
   location: string;
   image_url: string;
   tickets_url: string;
+  /** The row's own region, which is also the segment the profile page lives under. */
+  region?: string | null;
 }
 
 interface FestivalCardProps {
   festival: FestivalCardData;
+  /** Passed down from the page, because the card's own row may not carry it. */
+  region: string;
   screenshotUrl: string;
   featured?: boolean;
 }
 
-export default function FestivalCard({ festival, screenshotUrl, featured = false }: FestivalCardProps) {
+export default function FestivalCard({ festival, region, screenshotUrl, featured = false }: FestivalCardProps) {
   const date = new Date(festival.date_start);
-  const month = Number.isNaN(date.getTime()) ? 'TBA' : date.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
-  const day = Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString('en-US', { day: 'numeric' });
+  const valid = !Number.isNaN(date.getTime());
+  const month = valid ? date.toLocaleDateString('en-US', { month: 'short' }).toUpperCase() : 'TBA';
+  const day = valid ? date.toLocaleDateString('en-US', { day: 'numeric' }) : '—';
+  const fullDate = valid
+    ? date.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' }).toUpperCase()
+    : 'DATE TBA';
+
+  /**
+   * The profile page existed with nothing on the site linking to it: the card was
+   * one anchor pointing at the ticket seller, so `/festivals/<region>/<id>` was
+   * reachable only from the sitemap. The strip below the image is that link, and it
+   * sits outside the external anchor because an anchor cannot nest another one.
+   */
+  const profileHref = `/festivals/${encodeURIComponent(region)}/${encodeURIComponent(String(festival.id))}`;
 
   return (
     <article className={`group relative overflow-hidden border border-line bg-ink ${featured ? 'md:col-span-2 lg:col-span-3' : ''}`}>
@@ -35,6 +52,17 @@ export default function FestivalCard({ festival, screenshotUrl, featured = false
           </div>
         </div>
       </a>
+
+      <div className="flex items-center justify-between gap-3 border-t border-white/10 px-4 py-3">
+        <Link
+          href={profileHref}
+          className="group/profile inline-flex items-center gap-1.5 text-[10px] font-black tracking-[0.16em] text-white uppercase transition-colors hover:text-accent-red"
+        >
+          Festival profile
+          <ArrowRight aria-hidden="true" className="size-3.5 transition-transform group-hover/profile:translate-x-0.5" />
+        </Link>
+        <span className="text-[9px] font-bold tracking-[0.14em] text-white/45 uppercase">{fullDate}</span>
+      </div>
     </article>
   );
 }

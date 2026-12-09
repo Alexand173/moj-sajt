@@ -116,7 +116,10 @@ async function getFestivalRoutes(): Promise<SitemapEntry[]> {
         url: `/festivals/${encodeURIComponent(String(festival.region))}/${encodeURIComponent(String(festival.id))}`,
         priority: 0.7,
         changeFrequency: 'weekly' as const,
-        lastModified: festival.date_start || undefined,
+        // No `lastModified`: `date_start` is when the festival happens, not when the
+        // page last changed, and the table carries no `updated_at`. An unreliable
+        // `lastmod` is discounted for the whole file, so omitting it is the honest
+        // choice until the refresh records a real modification time.
       }));
   } catch (error: unknown) {
     console.warn('Could not load festival URLs for sitemap:', error);
