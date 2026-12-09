@@ -8,6 +8,7 @@ import StructuredData from '@/components/StructuredData';
 import { getNewsSourceName } from '@/lib/ai-news';
 import { isRewriteDeniedSourceUrl } from '@/lib/source-fetch';
 import { getRelatedNews } from '@/lib/related-news';
+import { resolveNewsArtistLink } from '@/lib/news-artist-link';
 import { getMediaIdentity, getSafeMediaUrl, getStoredNewsMediaUrl, getYouTubeEmbedUrl, getYouTubeVideoId, isLikelyEditorialImageUrl } from '@/lib/news-media';
 import { countWords, hasValidatedAiContent } from '@/lib/news-indexability';
 import { hasRecordedSource } from '@/lib/news-publication';
@@ -284,6 +285,19 @@ export default async function SingleNewsPage({
     : [];
   const sourceUrl = getSafeSourceUrl(resolvedSource.sourceUrl);
   const pageUrl = getArticlePageUrl(regionName, canonicalSegment);
+  /**
+   * The artist this story is about, and a link to a profile that actually resolves.
+   * Null when the roster does not recognise a name, or when the artist has no page
+   * in this region — a link to a 404 would be worse than none.
+   */
+  const artistLink = hasValidatedRewrite
+    ? await resolveNewsArtistLink({
+        title: aiArticle.seoTitle,
+        description: aiArticle.seoDescription,
+        body: aiArticle.articleContent,
+        region: regionName,
+      })
+    : null;
   const breadcrumbSchema = createBreadcrumbListSchema([
     { name: 'Home', url: '/' },
     { name: `${regionName.toUpperCase()} News`, url: `/news/${encodeURIComponent(regionName)}` },
@@ -300,6 +314,14 @@ export default async function SingleNewsPage({
     articleSection: article.category || 'Music News',
     author: { '@type': 'Organization', name: 'MusicTop Editorial', url: 'https://musictop.net' },
     publisher: { '@type': 'Organization', name: 'MusicTop', url: 'https://musictop.net' },
+    /**
+     * The entity the story is about. Without it Google sees an anonymous article;
+     * with it the piece is attached to the artist it names, which is the whole point
+     * of ranking for that artist.
+     */
+    ...(artistLink
+      ? { about: { '@type': 'MusicGroup', name: artistLink.name, url: `https://musictop.net${artistLink.href}` } }
+      : {}),
     mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
     citation: sourceUrl || undefined,
     isBasedOn: sourceUrl || undefined,
@@ -331,6 +353,20 @@ export default async function SingleNewsPage({
           <div className="flex flex-wrap items-center gap-3"><span className="bg-accent-red px-2.5 py-1 text-[10px] font-black tracking-[0.2em] text-white uppercase sm:text-[9px]">{article.category || 'Music industry'}</span></div>
           <h1 className="mt-6 max-w-5xl text-balance text-[clamp(2rem,4.2vw,3.75rem)] font-black leading-[0.98] tracking-[-0.02em] text-ink uppercase">{aiArticle.seoTitle}</h1>
           <p className="mt-6 max-w-2xl text-[0.9625rem] leading-relaxed text-muted sm:text-base">Published {article.created_at ? new Date(article.created_at).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : 'recently'} · {regionName.toUpperCase()}</p>
+          {/*
+           * The entity link itself. The schema above names the artist; this is what
+           * a crawler follows, and what a reader clicks to go from the story to the
+           * artist's dates.
+           */}
+          {artistLink && (
+            <Link
+              href={artistLink.href}
+              className="mt-4 inline-flex items-center gap-2 border-b-2 border-ink pb-1 text-[10px] font-black tracking-[0.18em] text-ink uppercase transition-colors hover:border-accent-red hover:text-accent-red sm:text-[9px]"
+            >
+              Artist profile: {artistLink.name}
+              <span aria-hidden="true">↗</span>
+            </Link>
+          )}
         </header>
 
         {article.image && <div className="mt-10 aspect-[16/8] overflow-hidden bg-ink"><img src={article.image} alt={article.title} loading="eager" fetchPriority="high" decoding="async" className="h-full w-full object-cover transition-all duration-700" /></div>}
