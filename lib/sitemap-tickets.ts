@@ -2,57 +2,33 @@ import { getPublicSupabaseClient } from '@/lib/supabase-public';
 import { loadConcertRegionRows } from '@/lib/ticket-regions';
 import { SITE_REGIONS } from '@/lib/site-structure';
 import type { SitemapEntry } from '@/lib/sitemap-xml';
-import {
-  canonicalArtistPath,
-  getArtistIdentityDirectory,
-  isLiveTourDate,
-  resolveArtistIdentity,
-} from '@/lib/tour-profile';
 
 /**
  * The ticketing and festival half of the sitemap.
  *
- * When `app/sitemap.ts` became a `<sitemapindex>`, its ticket hubs, live artist
- * profiles and festival pages had no child to live in — dropping them would have
- * removed real, ranking pages from search. This is that child.
+ * When `app/sitemap.ts` became a `<sitemapindex>`, its ticket hubs and festival
+ * pages had no child to live in — dropping them would have removed real, ranking
+ * pages from search. Artist profiles used to be listed here too; they now have
+ * `sitemap-artists.xml`, because "every profile that may be indexed" is a larger
+ * set than "every artist with a date on sale" and deserves its own file.
  */
 
 type TicketRouteBundle = {
   /** `/tickets/<region>` hubs for regions found in the concert feed. */
   hubs: SitemapEntry[];
-  /** `/tickets/<region>/artist/<slug>` for artists with a date still on sale. */
-  artists: SitemapEntry[];
 };
 
-/**
- * One pass over `koncerti` produces both the region hubs and the artist profiles.
- * Slugs go through the same identity directory the ticket pages use, so a sitemap
- * URL always matches the canonical page instead of a redirect. Artists whose whole
- * run has played stay out, because those pages are noindex.
- */
+/** One pass over `koncerti` decides which region hubs are worth advertising. */
 async function getTicketRoutes(): Promise<TicketRouteBundle> {
   const rows = await loadConcertRegionRows();
-  if (rows.length === 0) return { hubs: [], artists: [] };
+  if (rows.length === 0) return { hubs: [] };
 
-  const directory = await getArtistIdentityDirectory();
   const liveRegions = new Set<string>();
-  const artists = new Map<string, { url: string; live: boolean }>();
 
   for (const row of rows) {
     const region = row.region?.trim().toLowerCase();
-    const artistName = row.artist_name?.trim();
-    if (!region || !artistName) continue;
-
-    const { canonicalSlug } = resolveArtistIdentity(artistName, directory);
-    if (!canonicalSlug) continue;
-
-    const live = isLiveTourDate(row.date);
-    if (live) liveRegions.add(region);
-
-    const url = canonicalArtistPath(region, canonicalSlug);
-    const entry = artists.get(url) ?? { url, live: false };
-    if (live) entry.live = true;
-    artists.set(url, entry);
+    if (!region) continue;
+    liveRegions.add(region);
   }
 
   return {
@@ -63,14 +39,6 @@ async function getTicketRoutes(): Promise<TicketRouteBundle> {
         priority: 0.9,
         changeFrequency: 'daily' as const,
       })),
-    artists: Array.from(artists.values())
-      .filter((entry) => entry.live)
-      .sort((a, b) => a.url.localeCompare(b.url))
-      .map((entry) => ({
-        url: entry.url,
-        priority: 0.7,
-        changeFrequency: 'daily' as const,
-      })),
   };
 }
 
@@ -78,6 +46,8 @@ type FestivalSitemapRow = {
   id: string | number;
   region: string | null;
   date_start: string | null;
+  /** Present only once `20261209160000_add_festivals_date_end_updated_at` has run. */
+  updated_at?: string | null;
 };
 
 /** PostgREST answers at most 1000 rows per response; festivals are far below it. */
@@ -97,34 +67,56 @@ async function getFestivalRoutes(): Promise<SitemapEntry[]> {
 
   const today = new Date().toISOString();
 
-  try {
-    const { data, error } = await supabase
-      .from('festivals')
-      .select('id, region, date_start')
-      .gte('date_start', today)
-      .order('date_start', { ascending: true })
-      .range(0, FESTIVAL_PAGE_SIZE - 1);
+  const query = (columns: string) => supabase
+    .from('festivals')
+    .select(columns)
+    .gte('date_start', today)
+    .order('date_start', { ascending: true })
+    .range(0, FESTIVAL_PAGE_SIZE - 1);
 
-    if (error) {
+  let rows: FestivalSitemapRow[] = [];
+  let hasUpdatedAt = true;
+
+  const { data, error } = await query('id, region, date_start, updated_at');
+
+  if (error) {
+    /**
+     * Deploy-order guard. The migration that adds `updated_at` may not have run
+     * yet, and PostgREST answers 42703 for an unknown column — which would empty
+     * this whole file rather than one attribute. Fall back to the columns that have
+     * always existed, and simply omit `<lastmod>` until the column is there.
+     */
+    if (error.code === '42703' || /updated_at/i.test(error.message)) {
+      console.warn('Sitemap: festivals.updated_at is missing; run db:migrate to enable lastmod.');
+      hasUpdatedAt = false;
+
+      const retry = await query('id, region, date_start');
+      if (retry.error) {
+        console.warn('Could not load festival URLs for sitemap:', retry.error.message);
+        return [];
+      }
+      rows = (retry.data || []) as unknown as FestivalSitemapRow[];
+    } else {
       console.warn('Could not load festival URLs for sitemap:', error.message);
       return [];
     }
-
-    return ((data || []) as FestivalSitemapRow[])
-      .filter((festival) => festival.id !== null && festival.region)
-      .map((festival) => ({
-        url: `/festivals/${encodeURIComponent(String(festival.region))}/${encodeURIComponent(String(festival.id))}`,
-        priority: 0.7,
-        changeFrequency: 'weekly' as const,
-        // No `lastModified`: `date_start` is when the festival happens, not when the
-        // page last changed, and the table carries no `updated_at`. An unreliable
-        // `lastmod` is discounted for the whole file, so omitting it is the honest
-        // choice until the refresh records a real modification time.
-      }));
-  } catch (error: unknown) {
-    console.warn('Could not load festival URLs for sitemap:', error);
-    return [];
+  } else {
+    rows = (data || []) as unknown as FestivalSitemapRow[];
   }
+
+  return rows
+    .filter((festival) => festival.id !== null && festival.region)
+    .map((festival) => ({
+      url: `/festivals/${encodeURIComponent(String(festival.region))}/${encodeURIComponent(String(festival.id))}`,
+      priority: 0.7,
+      changeFrequency: 'weekly' as const,
+      /**
+       * A real modification time once the trigger exists. Never `date_start`: that
+       * is when the festival happens, and an unreliable lastmod is discounted for
+       * the whole file.
+       */
+      lastModified: hasUpdatedAt ? festival.updated_at || undefined : undefined,
+    }));
 }
 
 export async function loadTicketSitemapEntries(): Promise<SitemapEntry[]> {
@@ -149,8 +141,7 @@ export async function loadTicketSitemapEntries(): Promise<SitemapEntry[]> {
   // keep the first occurrence of each.
   return Array.from(
     new Map(
-      [...ticketHubs, ...tickets.hubs, ...festivalHubs, ...tickets.artists, ...festivals]
-        .map((entry) => [entry.url, entry]),
+      [...ticketHubs, ...tickets.hubs, ...festivalHubs, ...festivals].map((entry) => [entry.url, entry]),
     ).values(),
   );
 }

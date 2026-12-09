@@ -35,14 +35,28 @@ export const REGION_GENRES: Record<RegionSlug, readonly string[]> = {
 
 export const SITE_REGIONS = Object.keys(REGION_GENRES) as RegionSlug[];
 
+/**
+ * Regions that have their own genre chart pages.
+ *
+ * Europa is deliberately absent. Its charts live one level deeper, under a country
+ * (`/region/europa/germany/rock`), so `/region/europa/rock` is not a page the site
+ * means to publish: the route still resolves it, but it renders an empty chart and
+ * claims to be canonical. Advertising it was a sitemap bug — 6 URLs of the 38.
+ *
+ * Asia is the opposite case and keeps its genres: it has no country layer.
+ */
+const DIRECT_GENRE_REGIONS: RegionSlug[] = ['us', 'uk', 'latino', 'world', 'asia', 'jazz', 'classical'];
+
 /** `/region/<region>` for every region, in a stable order. */
 export function regionHubPaths(): string[] {
   return SITE_REGIONS.map((region) => `/region/${region}`);
 }
 
-/** `/region/<region>/<genre>` for every combination the site renders. */
+/** `/region/<region>/<genre>` for every combination the site actually renders. */
 export function regionGenrePaths(): string[] {
-  return SITE_REGIONS.flatMap((region) => REGION_GENRES[region].map((genre) => `/region/${region}/${genre}`));
+  return DIRECT_GENRE_REGIONS.flatMap((region) =>
+    REGION_GENRES[region].map((genre) => `/region/${region}/${genre}`),
+  );
 }
 
 /**

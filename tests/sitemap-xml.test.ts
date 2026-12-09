@@ -104,27 +104,45 @@ describe('xmlResponse', () => {
 });
 
 describe('the route lists', () => {
-  it('covers every region and its genres exactly once', () => {
+  it('covers every region hub exactly once', () => {
     const hubs = regionHubPaths();
-    const genres = regionGenrePaths();
 
     expect(hubs).toHaveLength(SITE_REGIONS.length);
     expect(new Set(hubs).size).toBe(hubs.length);
+  });
 
-    const expected = SITE_REGIONS.reduce((total, region) => total + REGION_GENRES[region].length, 0);
-    expect(genres).toHaveLength(expected);
+  it('lists every direct genre page, and only those 32', () => {
+    const genres = regionGenrePaths();
+
+    // us, uk, latino, world (6 each) + asia (6) + jazz + classical.
+    expect(genres).toHaveLength(32);
     expect(new Set(genres).size).toBe(genres.length);
+    expect(genres).toContain('/region/asia/j-rock-metal');
+    expect(genres).toContain('/region/classical/classical');
+  });
+
+  it('never lists a Europa genre directly — Europa charts live under a country', () => {
+    const genres = regionGenrePaths();
+
+    expect(genres.some((path) => path.startsWith('/region/europa/'))).toBe(false);
+    expect(genres).not.toContain('/region/europa/rock');
+    expect(genres).not.toContain('/region/europa/metal');
+    // The Europa hub itself is still a real page and stays listed.
+    expect(regionHubPaths()).toContain('/region/europa');
   });
 
   it('uses the slugs the site actually serves', () => {
     const genres = regionGenrePaths();
 
     expect(genres).toContain('/region/us/rb-soul');
-    expect(genres).toContain('/region/europa/metal');
-    expect(genres).toContain('/region/asia/j-rock-metal');
+    expect(genres).toContain('/region/asia/j-pop');
     // The brief's approximations would 404 against the live pages.
     expect(genres).not.toContain('/region/us/rnb-soul');
     expect(genres).not.toContain('/region/us/dance');
+  });
+
+  it('gives Europa its 48 country/genre pages', () => {
+    expect(europaCountryGenrePaths()).toHaveLength(48);
   });
 
   it('gives Europa a country layer and nothing else one', () => {

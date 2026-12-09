@@ -123,6 +123,18 @@ async function main(): Promise<void> {
 
   const supabase = createClient(url, key, { auth: { persistSession: false } });
 
+  /**
+   * `date_end` arrives with `20261209160000_add_festivals_date_end_updated_at.sql`,
+   * which may not have run yet. Probe once and write the column only when it
+   * exists: sending it blind makes every update fail on an unknown column, and the
+   * refresh would report zero work done.
+   */
+  const { error: dateEndProbeError } = await supabase.from('festivals').select('date_end').limit(1);
+  const hasDateEnd = !dateEndProbeError;
+  if (!hasDateEnd) {
+    console.warn('festivals.date_end does not exist yet; end dates will be skipped. Run `npm run db:migrate` to store them.');
+  }
+
   console.log(`Festival refresh — ${countries.length} countries, ${dryRun ? 'DRY RUN' : 'APPLY'}, start ${START_DATE}`);
 
   // What the table already holds, so a known festival is updated rather than
@@ -269,6 +281,7 @@ async function main(): Promise<void> {
         name: candidate.name,
         region: candidate.region,
         date_start: candidate.date_start,
+        ...(hasDateEnd ? { date_end: candidate.date_end } : {}),
         location: candidate.location,
         tickets_url: candidate.tickets_url,
         ...(candidate.description ? { description: candidate.description } : {}),
@@ -293,6 +306,7 @@ async function main(): Promise<void> {
       name: candidate.name,
       region: candidate.region,
       date_start: candidate.date_start,
+      ...(hasDateEnd ? { date_end: candidate.date_end } : {}),
       location: candidate.location,
       tickets_url: candidate.tickets_url,
       description: candidate.description,
@@ -342,7 +356,9 @@ async function main(): Promise<void> {
   }
 
   console.log(`\nApplied: inserted ${inserted}, updated ${updated}, pruned ${pruned}, deduped ${deduped}.`);
-  console.log('Note: `date_end` is collected from Ticketmaster but the column does not exist, so it is not written.');
+  console.log(hasDateEnd
+    ? 'End dates stored in festivals.date_end.'
+    : 'End dates not stored: run `npm run db:migrate` to add festivals.date_end.');
 }
 
 main().catch((error: unknown) => {
