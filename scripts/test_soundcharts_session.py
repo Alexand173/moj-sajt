@@ -106,6 +106,34 @@ class SummariseSessionTests(unittest.TestCase):
 
         self.assertEqual(self.summarise(state)["verdict"], "no-app-session")
 
+    def test_segment_analytics_alone_is_not_a_session(self) -> None:
+        # The export of 2026-12-18, taken from a Chrome window that was still at the
+        # Google password prompt: 23 cookies, none of them a login, and one
+        # localStorage key, `ajs_user_id`, which Segment writes before anyone signs
+        # in. The pattern used to accept any key containing "user", so this logged-out
+        # blob was reported as `session-only` and saved as a usable secret.
+        state = _state(
+            _cookie("_clck", ".soundcharts.com", 300),
+            _cookie("_clsk", ".soundcharts.com", 1),
+            _cookie("_twpid", ".soundcharts.com", 300),
+            _cookie("_twsid", ".soundcharts.com", 300),
+            _cookie("mp_41908800_mixpanel", ".soundcharts.com", 300),
+            _cookie("mp_41908800_session_replay", ".soundcharts.com", 400),
+            _cookie("NID", ".google.com", 140),
+            _cookie("__Host-GAPS", "accounts.google.com", 350),
+            _cookie("MUID", ".bing.com", 300),
+            _cookie("guest_id", ".twitter.com", 300),
+            storage=["ajs_user_id"],
+        )
+
+        summary = self.summarise(state)
+
+        self.assertEqual(summary["verdict"], "no-app-session")
+        self.assertFalse(summary["hasAppSession"])
+        self.assertEqual(summary["sessionStorageKeys"], [])
+        # The report still counts everything the blob holds.
+        self.assertEqual(summary["storageKeys"], 1)
+
     def test_a_cookie_without_expiry_is_reported_as_unpredictable(self) -> None:
         state = _state(_cookie("session", ".soundcharts.com", None))
 

@@ -51,8 +51,21 @@ VENDOR_COOKIE_PATTERN = re.compile(
 
 # localStorage keys that carry an app login when the app keeps its session there
 # instead of in a cookie (Supabase and Firebase both do).
+#
+# `user` is deliberately absent: it matched `ajs_user_id`, a Segment analytics id
+# that Soundcharts writes on the login page before anyone signs in, so a logged-out
+# state passed the export's gate and produced a secret that could not authenticate.
+# Every real shape names the mechanism — `auth`, `token`, `session`, `sb-`,
+# `firebase` — and none of them needs the word "user".
 SESSION_STORAGE_PATTERN = re.compile(
-    r"auth|token|session|sb-|firebase|user",
+    r"auth|token|session|sb-|firebase|jwt",
+    re.IGNORECASE,
+)
+
+# Analytics libraries that write localStorage keys of their own. Same reasoning as
+# VENDOR_COOKIE_PATTERN: they must never be mistaken for a session.
+VENDOR_STORAGE_PATTERN = re.compile(
+    r"^ajs[_:]|^mp_|^_cltk$|^_ga|^_gid|mixpanel|segment|amplitude|^dd_|hotjar",
     re.IGNORECASE,
 )
 
@@ -85,8 +98,12 @@ def is_session_cookie(cookie: dict[str, Any]) -> bool:
     return bool(SESSION_COOKIE_PATTERN.search(name))
 
 
-def _storage_keys(payload: dict[str, Any]) -> list[str]:
-    """localStorage key names recorded for the app's origin."""
+def _storage_keys(payload: dict[str, Any], *, exclude_vendor: bool = True) -> list[str]:
+    """localStorage key names recorded for the app's origin.
+
+    `exclude_vendor` drops analytics keys (`ajs_user_id`, `mp_*`, `_cltk`). It is a
+    parameter only so the report can still count everything the blob contains.
+    """
     origins = payload.get("origins")
     if not isinstance(origins, list):
         return []
@@ -98,9 +115,18 @@ def _storage_keys(payload: dict[str, Any]) -> list[str]:
         if APP_DOMAIN not in str(entry.get("origin") or "").lower():
             continue
         for item in entry.get("localStorage") or []:
-            if isinstance(item, dict) and item.get("name"):
-                keys.append(str(item["name"]))
+            if not (isinstance(item, dict) and item.get("name")):
+                continue
+            name = str(item["name"])
+            if exclude_vendor and VENDOR_STORAGE_PATTERN.search(name):
+                continue
+            keys.append(name)
     return keys
+
+
+def storage_key_names(payload: dict[str, Any]) -> list[str]:
+    """Every localStorage key the blob holds for the app, analytics included."""
+    return _storage_keys(payload, exclude_vendor=False)
 
 
 def summarise_session(
@@ -127,8 +153,9 @@ def summarise_session(
 
     app_cookies = [cookie for cookie in cookies if isinstance(cookie, dict) and APP_DOMAIN in _domain(cookie)]
     session_cookies = [cookie for cookie in app_cookies if is_session_cookie(cookie)]
-    storage_keys = _storage_keys(payload if isinstance(payload, dict) else {})
-    session_storage = [key for key in storage_keys if SESSION_STORAGE_PATTERN.search(key)]
+    blob = payload if isinstance(payload, dict) else {}
+    storage_keys = storage_key_names(blob)
+    session_storage = [key for key in _storage_keys(blob) if SESSION_STORAGE_PATTERN.search(key)]
 
     has_app_session = bool(session_cookies) or bool(session_storage)
 
