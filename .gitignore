@@ -48,6 +48,15 @@ __pycache__/
 .tmp/soundcharts-storage-state.json
 .tmp/ai-scraper.lock
 
+# Soundcharts browser sessions. A storage state is a set of live cookies for the
+# engineer's Google account: committing one publishes a replayable login. The
+# 2026-11-01 blob sat in this repository until it was noticed, and it is the same
+# artefact the capture authenticates with, so it must never come back.
+soundcharts_state.json
+.tmp/soundcharts-storage-state.json
+.tmp/soundcharts-storage-state.b64
+*.storage-state.json
+
 za_server/
 sajt.zip
 *.zip

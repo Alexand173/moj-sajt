@@ -7,14 +7,23 @@ or print it.
 
 from __future__ import annotations
 
+import argparse
+import base64
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
+from soundcharts_session import WARN_DAYS_DEFAULT, render, summarise_session
+
 
 OUTPUT = Path(".tmp/soundcharts-storage-state.json")
+# The secret is this file's contents, base64-encoded. Writing it beside the JSON
+# means a refresh is one copy-paste instead of a hand-run base64 command — the
+# missing step that made rotating the session a chore, so it was not done.
+BASE64_OUTPUT = Path(".tmp/soundcharts-storage-state.b64")
 CHROME_USER_DATA_DIR = Path(
     os.getenv("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))
 ) / "Google" / "Chrome" / "User Data"
@@ -50,6 +59,14 @@ def verify_chrome_profile() -> None:
 
 
 with sync_playwright() as playwright:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--print-base64",
+        action="store_true",
+        help="Also print the base64 blob, for pasting straight into the repository secret.",
+    )
+    args = parser.parse_args()
+
     persistent_context = False
     browser = None
     cdp_url = CONFIGURED_CHROME_CDP_URL or DEFAULT_CHROME_CDP_URL
@@ -104,5 +121,32 @@ with sync_playwright() as playwright:
     else:
         browser.close()
 
+# Refuse to hand over a blob that cannot log in. The state committed in November
+# held 23 cookies — analytics, Google and ad-network ones — and no Soundcharts
+# session at all, so the hosted capture could never authenticate while the export
+# reported success.
+summary = summarise_session(
+    json.loads(OUTPUT.read_text(encoding="utf-8")),
+    now=datetime.now(timezone.utc),
+)
+if not summary["hasAppSession"]:
+    OUTPUT.unlink(missing_ok=True)
+    print(
+        "The exported state is not logged in: no Soundcharts session cookie and no app "
+        f"localStorage entry among {summary['cookies']} cookies.\n"
+        "Sign in to Soundcharts in the browser this script opened, wait until the chart "
+        "table is visible, and run it again. Nothing was saved.",
+    )
+    raise SystemExit(1)
+
+for line in render(summary, warn_days=WARN_DAYS_DEFAULT, label="freshly exported"):
+    print(line)
+
+encoded = base64.b64encode(OUTPUT.read_bytes())
+BASE64_OUTPUT.write_bytes(encoded)
+
 print(f"Saved browser storage state to {OUTPUT.resolve()}")
-print("Copy it to GitHub as the SOUNDCHARTS_STORAGE_STATE_B64 secret; do not commit it.")
+print(f"Base64 blob (the SOUNDCHARTS_STORAGE_STATE_B64 secret): {BASE64_OUTPUT.resolve()}")
+print("Both files are gitignored under .tmp/; never commit them.")
+if args.print_base64:
+    print(encoded.decode("ascii"))

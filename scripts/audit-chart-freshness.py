@@ -143,8 +143,16 @@ def main(argv: list[str] | None = None) -> int:
     if stale:
         print(
             f"STALE: {len(stale)} of {len(regions)} regions have not been updated in "
-            f"{args.max_age_days:g} days ({', '.join(stale)}). "
-            "Check the weekly chart workflow and the Soundcharts session secret.",
+            f"{args.max_age_days:g} days ({', '.join(stale)}).",
+            file=sys.stderr,
+        )
+        print(
+            "Next: open the most recent Weekly AI Music Chart Update capture run. The "
+            "Soundcharts session audit in this job says whether the stored session is "
+            "still valid; if it expired, refresh SOUNDCHARTS_STORAGE_STATE_B64 with "
+            "`python scripts/export-soundcharts-storage-state.py`. A stale table with a "
+            "valid session means the capture itself failed, and that run's step summary "
+            "names the preset and the reason.",
             file=sys.stderr,
         )
         return 1

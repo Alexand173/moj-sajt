@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ""
+      session_check_only:
+        description: "Only restore and probe the Soundcharts session (about a minute, writes nothing)"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: weekly-ai-music-chart-update
@@ -111,16 +116,38 @@ jobs:
           set -euo pipefail
           python -c "import playwright; print('Playwright:', playwright.__file__)"
 
+      # The session is a cookie with an expiry date, and on 2026-12-04 it expired
+      # without warning: the blob was present, so "Validate hosted runner secrets"
+      # passed, and the only failure was here — with no date and no cause. This
+      # reads the restored blob and reports when it dies, so a warning lands on a
+      # green run while the secret can still be refreshed calmly.
+      - name: Audit Soundcharts session expiry
+        shell: bash
+        env:
+          AI_SCRAPER_BROWSER_STORAGE_STATE: ${{ runner.temp }}/soundcharts-storage-state.json
+        run: |
+          set -euo pipefail
+          python scripts/audit-soundcharts-session.py \
+            --state "$AI_SCRAPER_BROWSER_STORAGE_STATE" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Twenty seconds instead of two full attempts per preset: an expired Google
       # session fails every chart identically, so say so before the capture starts.
+      # `tee` keeps the reason on the job page — that output used to go to a step
+      # log nobody opens.
       - name: Verify Soundcharts session
         shell: bash
         env:
           AI_SCRAPER_BROWSER_STORAGE_STATE: ${{ runner.temp }}/soundcharts-storage-state.json
           AI_SCRAPER_OUTPUT_ROOT: ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}
-        run: python scripts/preflight-soundcharts-session.py --output-dir "$AI_SCRAPER_OUTPUT_ROOT/preflight"
+        run: |
+          set -euo pipefail
+          python scripts/preflight-soundcharts-session.py \
+            --output-dir "$AI_SCRAPER_OUTPUT_ROOT/preflight" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Run OpenAI Vision chart updater
+        # A dispatch with `session_check_only` stops here: verifying a refreshed
+        # secret should take a minute, not a six-hour capture.
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.session_check_only }}
         env:
           AI_SCRAPER_BROWSER_STORAGE_STATE: ${{ runner.temp }}/soundcharts-storage-state.json
           AI_SCRAPER_OUTPUT_ROOT: ${{ runner.temp }}/musictop-ai-scraper/${{ github.run_id }}
@@ -153,5 +180,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Why the data is stale is usually the session, so this job answers both
+      # questions in one run: how old the rows are, and when the secret dies. It is
+      # ten seconds and no browser — the capture itself is the expensive part.
+      - name: Audit Soundcharts session expiry
+        shell: bash
+        env:
+          SOUNDCHARTS_STORAGE_STATE_B64: ${{ secrets.SOUNDCHARTS_STORAGE_STATE_B64 }}
+        run: |
+          set -euo pipefail
+          state="$RUNNER_TEMP/soundcharts-storage-state.json"
+          if [[ -z "${SOUNDCHARTS_STORAGE_STATE_B64:-}" ]]; then
+            echo "The SOUNDCHARTS_STORAGE_STATE_B64 secret is missing; the weekly capture cannot authenticate." >&2
+            exit 1
+          fi
+          printf '%s' "$SOUNDCHARTS_STORAGE_STATE_B64" | base64 --decode > "$state"
+          python scripts/audit-soundcharts-session.py --state "$state" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # `always()`: a failed session audit must not hide the age report, and a stale
+      # age report must not hide the session verdict. Both belong on one page.
       - name: Report chart data age
+        if: always()
         run: python scripts/audit-chart-freshness.py --max-age-days=9
