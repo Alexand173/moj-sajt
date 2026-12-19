@@ -178,6 +178,18 @@ class ChartBrowser:
     def press(self, key: str) -> None:
         self.page.keyboard.press(key)
 
+    def wheel(self, x: int, y: int, delta_y: int) -> None:
+        """Scroll at a point instead of clicking it.
+
+        Soundcharts opens a track's detail panel when a row is clicked, and that
+        panel replaces the table, so the next screenshot contains one row instead
+        of the chart. Scrolling with the wheel moves the virtualised list without
+        selecting anything.
+        """
+        self._validate_coordinates(x, y)
+        self.page.mouse.move(x, y)
+        self.page.mouse.wheel(0, delta_y)
+
     def wait(self, seconds: float) -> None:
         if seconds > 0:
             self.page.wait_for_timeout(int(seconds * 1000))

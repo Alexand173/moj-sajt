@@ -1572,6 +1572,12 @@ def decode_soundcharts_filters(chart_url: str) -> dict[str, Any]:
 
 
 
+# How far one scroll step moves the Soundcharts table. The table is virtualised and
+# shows about eleven rows, so the step must stay below that to keep every rank in
+# view; too small and a preset needs hundreds of screenshots.
+SCROLL_STEP_PX = 480
+
+
 def extract_chart_pages(
     first_capture: ScreenCapture,
     *,
@@ -1589,7 +1595,11 @@ def extract_chart_pages(
     unchanged_pages = 0
     capture = first_capture
 
-    for page_number in range(1, 20):
+    # Soundcharts shows about eleven rows per viewport, so the scroll has to move
+    # less than that to keep every rank in view. A 1400px step skipped ranks 12-20
+    # and the chart stopped at 33 of 50; 480px advances roughly five rows and
+    # overlaps the previous page.
+    for page_number in range(1, 30):
         page_path = output_dir / f"table-{page_number:02d}.png"
         if page_number == 1:
             page_path = output_dir / "table.png"
@@ -1634,16 +1644,22 @@ def extract_chart_pages(
         if len(all_rows) >= target_rows or unchanged_pages >= 4:
             break
 
-        # Soundcharts virtualizes the table. Give the table body focus first;
-        # mouse-wheel scrolling can leave the rows unchanged on this page.
+        # Soundcharts virtualises the table, so the list has to be scrolled to load
+        # the next ranks. It used to be scrolled by clicking the table body and
+        # pressing PageDown — but a click on a row opens that track's detail panel,
+        # which replaces the table. Every following screenshot then showed the panel
+        # ("Chart page 5: 1 visible rows"), four such pages ended the preset, and it
+        # failed at 13 of 50 rows. On 2026-12-18 that pattern cost 8 of 9 presets.
+        # Escape closes a panel that is already open, and the wheel scrolls the list
+        # without selecting anything.
         if capture.browser is not None:
             screen_width, screen_height = capture.browser.viewport_size()
-            capture.browser.click_at(int(screen_width * 0.35), int(screen_height * 0.70))
-            capture.browser.press("PageDown")
+            capture.browser.press("Escape")
+            capture.browser.wheel(int(screen_width * 0.5), int(screen_height * 0.65), SCROLL_STEP_PX)
         else:
             screen_width, screen_height = pyautogui.size()  # type: ignore[union-attr]
-            pyautogui.click(int(screen_width * 0.35), int(screen_height * 0.70))  # type: ignore[union-attr]
-            pyautogui.press("pagedown")  # type: ignore[union-attr]
+            pyautogui.moveTo(int(screen_width * 0.5), int(screen_height * 0.65))  # type: ignore[union-attr]
+            pyautogui.scroll(-SCROLL_STEP_PX)  # type: ignore[union-attr]
         time.sleep(2)
 
     return all_rows[:target_rows]
