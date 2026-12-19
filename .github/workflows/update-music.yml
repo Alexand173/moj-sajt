@@ -3,8 +3,13 @@ name: Weekly AI Music Chart Update
 on:
   schedule:
     # GitHub Actions schedules are UTC.
-    # The capture itself runs once a week, Friday 17:00 UTC.
-    - cron: "0 17 * * 5"
+    # The capture itself runs once a week. Thursday 09:00 UTC, not Friday: the
+    # Soundcharts session is a `soundcharts_token` that lives exactly seven days, so
+    # a run scheduled one day before it expires would cross the expiry mid-flight and
+    # lose every preset after the first few hours. Thursday leaves the token a full
+    # day of margin on both sides, and still delivers a fresh chart before the
+    # weekend.
+    - cron: "0 9 * * 4"
     # A daily watchdog. Chart capture can stop succeeding without breaking any
     # page, so nothing in the product complains. This job fails within a day of
     # the `songs` table going stale instead of within sixteen weeks.
@@ -32,7 +37,7 @@ permissions:
 jobs:
   update-music-charts:
     # One schedule entry per cadence: the weekly capture must not run daily.
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 17 * * 5'
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 9 * * 4'
     # Hosted Chromium uses an encrypted Soundcharts storage state; no local PC is required.
     runs-on: ubuntu-latest
     timeout-minutes: 360
