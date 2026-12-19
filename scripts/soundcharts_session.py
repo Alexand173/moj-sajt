@@ -30,7 +30,11 @@ from typing import Any
 APP_DOMAIN = "soundcharts"
 """Cookies and localStorage under this domain belong to the app itself."""
 
-WARN_DAYS_DEFAULT = 7.0
+# The session is a `soundcharts_token` that lives exactly seven days. A warning
+# threshold of seven days therefore fires on a freshly exported secret, every day,
+# which is noise that teaches people to ignore the audit. Two days is late enough to
+# be a real signal before a capture, and early enough to refresh calmly.
+WARN_DAYS_DEFAULT = 2.0
 
 # Names that carry a login. Next-Auth (`__Secure-next-auth.session-token`), Supabase
 # (`sb-<ref>-auth-token`), Firebase, and the older generic `token`/`sid` shapes.
